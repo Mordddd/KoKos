@@ -1,10 +1,11 @@
-use crate::{config::Config, db::Db, error::AppError, routes};
+use crate::{config::Config, db::Db, error::AppError, payment::PaymentService, routes};
 use axum::{
     body::Body,
     extract::{DefaultBodyLimit, Request},
     http::{Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
+    routing::post,
     Router,
 };
 use std::{
@@ -22,13 +23,21 @@ use tower_http::{
 pub struct AppState {
     pub db: Db,
     pub cfg: Arc<Config>,
+    pub payment: Arc<PaymentService>,
     /// Failed login attempts per email, for simple brute-force protection.
     pub login_attempts: Arc<Mutex<HashMap<String, (u32, Instant)>>>,
 }
 
 impl AppState {
     pub fn new(db: Db, cfg: Config) -> Self {
-        Self { db, cfg: Arc::new(cfg), login_attempts: Arc::default() }
+        let payment = PaymentService::from_config(db.clone(), cfg.payment.clone())
+            .expect("invalid payment configuration");
+        Self {
+            db,
+            cfg: Arc::new(cfg),
+            payment: Arc::new(payment),
+            login_attempts: Arc::default(),
+        }
     }
 }
 
@@ -49,12 +58,21 @@ async fn api_not_found() -> Response {
 
 pub fn router(state: AppState) -> Router {
     let max_upload = state.cfg.max_upload_bytes;
-    let api = routes::api()
+    let protected_api = routes::api()
         .fallback(api_not_found)
         .layer(middleware::from_fn(csrf_guard))
         .layer(DefaultBodyLimit::max(max_upload + 64 * 1024));
 
-    let mut app = Router::new().nest("/api", api);
+    // Payment provider webhooks authenticate via cryptographic signature, not session/CSRF header.
+    let webhooks = Router::new()
+        .route(
+            "/webhooks/payments/{provider}",
+            post(routes::online_payments::webhook),
+        )
+        .layer(DefaultBodyLimit::max(256 * 1024));
+
+    let mut app = Router::new()
+        .nest("/api", webhooks.merge(protected_api));
 
     if let Some(dir) = state.cfg.static_dir.clone() {
         // Serve the built SvelteKit app. Unknown paths fall back to the SPA shell.

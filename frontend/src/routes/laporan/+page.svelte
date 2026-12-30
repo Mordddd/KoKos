@@ -27,6 +27,19 @@
 		monthly_income: (ChartPoint & { net: number })[];
 		by_method: { method: string; count: number; amount: number }[];
 		by_expense_category: { category: string; count: number; amount: number }[];
+		online_summary?: {
+			qris_income: number;
+			bank_transfer_income: number;
+			manual_income: number;
+			gross_online: number;
+			provider_fees_total: number;
+			net_received_total: number;
+			refunds_total: number;
+			sandbox_test_total: number;
+			succeeded_count: number;
+			pending_count: number;
+			failed_count: number;
+		};
 		tenant_history: {
 			tenant_id: number;
 			tenant_name: string;
@@ -190,6 +203,27 @@
 			</div>
 		</section>
 
+		{#if data.online_summary}
+			<section class="card" style="margin-top:var(--s-5)">
+				<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--s-4);flex-wrap:wrap;gap:8px">
+					<h2>Ringkasan pembayaran online & manual</h2>
+					{#if data.online_summary.sandbox_test_total > 0}
+						<span class="mono" style="font-size:12px;color:var(--pending);background:var(--pending-soft);padding:3px 8px;border-radius:6px">
+							Mode sandbox: {rupiah(data.online_summary.sandbox_test_total)}
+						</span>
+					{/if}
+				</div>
+				<div class="on-grid">
+					<div class="on-cell"><span class="muted">QRIS Dinamis</span><strong class="mono">{rupiah(data.online_summary.qris_income)}</strong></div>
+					<div class="on-cell"><span class="muted">Virtual Account</span><strong class="mono">{rupiah(data.online_summary.bank_transfer_income)}</strong></div>
+					<div class="on-cell"><span class="muted">Manual / Tunai</span><strong class="mono">{rupiah(data.online_summary.manual_income)}</strong></div>
+					<div class="on-cell"><span class="muted">Biaya provider</span><strong class="mono">{rupiah(data.online_summary.provider_fees_total)}</strong></div>
+					<div class="on-cell"><span class="muted">Refund</span><strong class="mono">{rupiah(data.online_summary.refunds_total)}</strong></div>
+					<div class="on-cell"><span class="muted">Bersih online</span><strong class="mono">{rupiah(data.online_summary.net_received_total)}</strong></div>
+				</div>
+			</section>
+		{/if}
+
 		<section class="card-flush" style="margin-top:var(--s-5)">
 			<div class="panel-head">
 				<h2>Ringkasan per penyewa</h2>
@@ -242,7 +276,11 @@
 	.bl-fill { height: 100%; background: var(--accent); border-radius: 99px; }
 	.fill-exp { background: var(--pending); opacity: 0.7; }
 	.panel-head { display: flex; align-items: center; justify-content: space-between; padding: var(--s-4) var(--s-5); border-bottom: 1px solid var(--border); }
+	.on-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--s-3); }
+	.on-cell { display: flex; flex-direction: column; gap: 4px; padding: var(--s-3); background: var(--bg); border: 1px solid var(--border); border-radius: var(--r-md); font-size: 12px; }
+	.on-cell strong { font-size: 16px; font-weight: 500; }
 	@media (max-width: 1024px) {
+		.on-grid { grid-template-columns: repeat(2, 1fr); }
 		.kpi-grid { grid-template-columns: repeat(2, 1fr); }
 		.rep-split { grid-template-columns: 1fr; }
 	}

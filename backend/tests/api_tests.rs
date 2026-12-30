@@ -28,6 +28,7 @@ async fn setup_app() -> (Router, PathBuf) {
         session_days: 7,
         seed_demo: true,
         max_upload_bytes: 5 * 1024 * 1024,
+        payment: Default::default(),
     };
     let pool = db::connect(&cfg).await.unwrap();
     db::migrate(&pool, &cfg).await.unwrap();

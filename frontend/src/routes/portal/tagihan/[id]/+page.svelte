@@ -96,10 +96,18 @@
 				<h1 class="mono" style="font-size:22px">{inv.number}</h1>
 				<StatusBadge status={inv.state} />
 			</div>
-			<button type="button" class="btn btn-secondary" onclick={() => window.print()}>
-				<Icon name="printer" size={16} />
-				<span>Cetak / simpan PDF</span>
-			</button>
+			<div class="page-actions">
+				<button type="button" class="btn btn-secondary" onclick={() => window.print()}>
+					<Icon name="printer" size={16} />
+					<span>Cetak / PDF</span>
+				</button>
+				{#if rem > 0 && inv.status === 'issued'}
+					<a href="/portal/bayar/{inv.id}" class="btn btn-primary">
+						<Icon name="wallet" size={16} />
+						<span>Bayar Sekarang</span>
+					</a>
+				{/if}
+			</div>
 		</div>
 
 		<article class="card" style="padding:var(--s-6)">

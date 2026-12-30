@@ -32,16 +32,21 @@ pub async fn seed_if_empty(db: &Db, upload_dir: &Path) -> Result<bool, Box<dyn s
     let mut tx = db.begin().await?;
 
     let org_id: i64 = sqlx::query_scalar(
-        "INSERT INTO organizations (name, phone, address, invoice_prefix, reminder_template, payment_info, upcoming_days, created_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+        "INSERT INTO organizations (name, phone, address, invoice_prefix, reminder_template, payment_info, upcoming_days, \
+         manual_bank_name, manual_account_holder, manual_account_number, manual_instructions, created_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id",
     )
     .bind("Kos Cendana")
     .bind("0812 2700 4410")
     .bind("Jl. Kaliurang Km 5,5, Sleman, Yogyakarta")
     .bind("INV")
     .bind("Halo [Nama], ini pengingat pembayaran kos untuk periode [Periode] sebesar [Nominal]. Jatuh tempo pembayaran pada [Tanggal]. Terima kasih.")
-    .bind("BCA 037-441-8820 a.n. Hendra Wijaya\nQRIS tersedia di pos penjaga")
+    .bind("BCA 037-441-8820 a.n. Hendra Wijaya\nPembayaran online QRIS Dinamis & Virtual Account tersedia langsung di Portal Penyewa")
     .bind(5i64)
+    .bind("BCA")
+    .bind("Hendra Wijaya")
+    .bind("037-441-8820")
+    .bind("Cantumkan nomor kamar pada berita transfer, lalu unggah bukti transfer agar pengelola dapat memverifikasi.")
     .bind(&now)
     .fetch_one(&mut *tx)
     .await?;

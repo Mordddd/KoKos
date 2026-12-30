@@ -2,8 +2,9 @@
 	import { onMount } from 'svelte';
 	import { page as pageStore } from '$app/stores';
 	import { api, qs, ApiError } from '$lib/api';
+	import { auth } from '$lib/stores/auth.svelte';
 	import { toast } from '$lib/stores/toast.svelte';
-	import { rupiah, dateId, methodLabel, periodId, formatBytes, todayIso } from '$lib/format';
+	import { rupiah, dateId, dateTimeId, methodLabel, periodId, formatBytes, todayIso } from '$lib/format';
 	import Icon from '$lib/components/Icon.svelte';
 	import RoomTag from '$lib/components/RoomTag.svelte';
 	import StatusBadge from '$lib/components/StatusBadge.svelte';
@@ -48,9 +49,88 @@
 		created_at: string;
 	};
 
-	let tab = $state<'payments' | 'proofs'>('payments');
+	type OnlineStats = {
+		today_total: number;
+		month_total: number;
+		pending_count: number;
+		failed_count: number;
+		expired_count: number;
+		refund_total: number;
+		open_reconciliations: number;
+	};
+
+	type OnlineRow = {
+		id: number;
+		invoice_id: number;
+		invoice_number: string;
+		tenant_name: string;
+		room_number: string;
+		property_name: string;
+		provider: string;
+		payment_method: string;
+		bank_code: string | null;
+		amount: number;
+		provider_fee: number;
+		total_amount: number;
+		status: string;
+		provider_reference: string;
+		is_test: number;
+		expires_at: string;
+		paid_at: string | null;
+		created_at: string;
+		receipt_number: string | null;
+	};
+
+	type OnlineDetail = OnlineRow & {
+		virtual_account_number: string | null;
+		biller_code: string | null;
+		provider_transaction_id: string | null;
+		payment_id: number | null;
+		webhooks: {
+			id: number;
+			provider_event_id: string;
+			event_type: string;
+			signature_verified: number;
+			processing_status: string;
+			received_at: string;
+			error_message: string | null;
+		}[];
+		refunds: {
+			id: number;
+			provider_refund_ref: string | null;
+			amount: number;
+			reason: string;
+			status: string;
+			created_at: string;
+		}[];
+	};
+
+	type ReconRow = {
+		id: number;
+		invoice_id: number | null;
+		payment_attempt_id: number | null;
+		provider: string;
+		provider_reference: string;
+		discrepancy_type: string;
+		expected_amount: number;
+		actual_amount: number;
+		status: string;
+		notes: string | null;
+		resolved_at: string | null;
+		created_at: string;
+	};
+
+	let tab = $state<'payments' | 'online' | 'proofs' | 'reconciliation'>('payments');
 	let items = $state<PaymentRow[]>([]);
 	let proofs = $state<ProofRow[]>([]);
+	let onlineStats = $state<OnlineStats | null>(null);
+	let onlineItems = $state<OnlineRow[]>([]);
+	let onlineTotal = $state(0);
+	let onlinePage = $state(1);
+	let onlineQ = $state('');
+	let onlineStatus = $state('');
+	let onlineMethod = $state('');
+	let reconItems = $state<ReconRow[]>([]);
 	let total = $state(0);
 	let page = $state(1);
 	let perPage = 15;
@@ -65,7 +145,30 @@
 	let acceptProof = $state<ProofRow | null>(null);
 	let acceptForm = $state({ amount: 0, paid_at: todayIso(), method: 'transfer', reference: '', notes: '' });
 	let rejectTarget = $state<ProofRow | null>(null);
+
+	let detailTx = $state<OnlineDetail | null>(null);
+	let refundTarget = $state<OnlineDetail | null>(null);
+	let refundAmount = $state(0);
+	let resolveTarget = $state<ReconRow | null>(null);
 	let busy = $state(false);
+
+	const attemptStatusMap: Record<string, { label: string; badge: string }> = {
+		created: { label: 'Dibuat', badge: 'neutral' },
+		pending: { label: 'Menunggu', badge: 'pending' },
+		succeeded: { label: 'Berhasil', badge: 'paid' },
+		failed: { label: 'Gagal', badge: 'overdue' },
+		expired: { label: 'Kedaluwarsa', badge: 'neutral' },
+		cancelled: { label: 'Dibatalkan', badge: 'neutral' },
+		refunded: { label: 'Refund', badge: 'pending' }
+	};
+
+	const reconLabel: Record<string, string> = {
+		late_payment_after_expiry: 'Bayar setelah kedaluwarsa',
+		overpayment_conflict: 'Konflik lebih bayar',
+		amount_mismatch: 'Nominal tidak cocok',
+		status_mismatch: 'Status tidak cocok',
+		orphan_webhook: 'Webhook tanpa transaksi'
+	};
 
 	async function loadPayments() {
 		loading = true;
@@ -83,23 +186,46 @@
 	}
 
 	async function loadProofs() {
-		loading = true;
 		try {
 			proofs = await api<ProofRow[]>('/proofs');
 		} catch (e: unknown) {
 			toast.error(e instanceof Error ? e.message : 'Gagal memuat bukti pembayaran');
-		} finally {
-			loading = false;
+		}
+	}
+
+	async function loadOnline() {
+		try {
+			const res = await api<{ stats: OnlineStats; items: OnlineRow[]; total: number }>(
+				'/owner/payments' + qs({ q: onlineQ, status: onlineStatus, method: onlineMethod, page: onlinePage, per_page: perPage })
+			);
+			onlineStats = res.stats;
+			onlineItems = res.items;
+			onlineTotal = res.total;
+		} catch (e: unknown) {
+			toast.error(e instanceof Error ? e.message : 'Gagal memuat transaksi online');
+		}
+	}
+
+	async function loadRecon() {
+		try {
+			const res = await api<{ items: ReconRow[] }>('/owner/payments/reconciliation?per_page=50');
+			reconItems = res.items;
+		} catch (e: unknown) {
+			toast.error(e instanceof Error ? e.message : 'Gagal memuat rekonsiliasi');
 		}
 	}
 
 	onMount(() => {
-		if ($pageStore.url.searchParams.get('tab') === 'proofs') tab = 'proofs';
+		const t = $pageStore.url.searchParams.get('tab');
+		if (t === 'proofs' || t === 'online' || t === 'reconciliation') tab = t;
 		loadPayments();
 		loadProofs();
+		loadOnline();
+		loadRecon();
 	});
 
 	const pendingCount = $derived(proofs.filter((p) => p.status === 'pending').length);
+	const openReconCount = $derived(reconItems.filter((r) => r.status === 'open').length);
 
 	function openAccept(pr: ProofRow) {
 		const rem = Math.max(0, pr.invoice_total - pr.invoice_paid);
@@ -156,6 +282,64 @@
 			busy = false;
 		}
 	}
+
+	async function openOnlineDetail(id: number) {
+		try {
+			detailTx = await api<OnlineDetail>(`/owner/payments/${id}`);
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : 'Gagal memuat detail transaksi');
+		}
+	}
+
+	async function syncTx(id: number) {
+		busy = true;
+		try {
+			await api(`/owner/payments/${id}/sync`, { method: 'POST' });
+			toast.ok('Status transaksi disinkronkan');
+			await Promise.all([loadOnline(), openOnlineDetail(id)]);
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : 'Gagal menyinkronkan');
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function submitRefund(reason: string) {
+		if (!refundTarget) return;
+		busy = true;
+		try {
+			await api(`/owner/payments/${refundTarget.id}/refund`, {
+				method: 'POST',
+				body: { amount: Number(refundAmount || refundTarget.amount), reason }
+			});
+			toast.ok('Refund berhasil diproses');
+			const id = refundTarget.id;
+			refundTarget = null;
+			await Promise.all([loadOnline(), openOnlineDetail(id)]);
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : 'Gagal memproses refund');
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function doResolveRecon(notes: string) {
+		if (!resolveTarget) return;
+		busy = true;
+		try {
+			await api(`/owner/payments/reconciliation/${resolveTarget.id}/resolve`, {
+				method: 'POST',
+				body: { status: 'resolved', notes }
+			});
+			toast.ok('Rekonsiliasi ditandai selesai');
+			resolveTarget = null;
+			await Promise.all([loadRecon(), loadOnline()]);
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : 'Gagal menyelesaikan rekonsiliasi');
+		} finally {
+			busy = false;
+		}
+	}
 </script>
 
 <svelte:head>
@@ -166,18 +350,22 @@
 	<div class="page-head">
 		<div>
 			<h1>Pembayaran</h1>
-			<p class="page-sub">Buku kas masuk, kuitansi resmi, dan verifikasi bukti transfer penyewa</p>
+			<p class="page-sub">Buku kas masuk, transaksi QRIS & Virtual Account, verifikasi bukti transfer, dan rekonsiliasi</p>
 		</div>
 	</div>
 
 	<div class="tabs">
 		<button type="button" class="tab" class:active={tab === 'payments'} onclick={() => (tab = 'payments')}>
-			Semua pembayaran
-			<span class="tab-count">{total}</span>
+			Semua pembayaran <span class="tab-count">{total}</span>
 		</button>
-		<button type="button" class="tab" class:active={tab === 'proofs'} onclick={() => (tab = 'proofs')}>
-			Verifikasi bukti
-			<span class="tab-count">{pendingCount}</span>
+		<button type="button" class="tab" class:active={tab === 'online'} onclick={() => { tab = 'online'; loadOnline(); }}>
+			Transaksi online <span class="tab-count">{onlineTotal}</span>
+		</button>
+		<button type="button" class="tab" class:active={tab === 'proofs'} onclick={() => { tab = 'proofs'; loadProofs(); }}>
+			Verifikasi bukti <span class="tab-count">{pendingCount}</span>
+		</button>
+		<button type="button" class="tab" class:active={tab === 'reconciliation'} onclick={() => { tab = 'reconciliation'; loadRecon(); }}>
+			Rekonsiliasi <span class="tab-count">{openReconCount}</span>
 		</button>
 	</div>
 
@@ -195,8 +383,8 @@
 				</div>
 				<select class="select" style="width:160px;height:36px" bind:value={method} onchange={() => { page = 1; loadPayments(); }}>
 					<option value="">Semua metode</option>
-					<option value="transfer">Transfer bank</option>
 					<option value="qris">QRIS</option>
+					<option value="transfer">Transfer bank</option>
 					<option value="cash">Tunai</option>
 					<option value="other">Lainnya</option>
 				</select>
@@ -266,7 +454,98 @@
 				<Pagination {page} {perPage} {total} onpage={(p) => { page = p; loadPayments(); }} />
 			{/if}
 		</div>
-	{:else}
+	{:else if tab === 'online'}
+		{#if onlineStats}
+			<div class="on-kpis">
+				<div class="card on-kpi"><span class="muted">Berhasil hari ini</span><strong class="mono">{rupiah(onlineStats.today_total)}</strong></div>
+				<div class="card on-kpi"><span class="muted">Berhasil bulan ini</span><strong class="mono">{rupiah(onlineStats.month_total)}</strong></div>
+				<div class="card on-kpi"><span class="muted">Menunggu</span><strong class="num">{onlineStats.pending_count}</strong></div>
+				<div class="card on-kpi"><span class="muted">Gagal / kedaluwarsa</span><strong class="num">{onlineStats.failed_count + onlineStats.expired_count}</strong></div>
+				<div class="card on-kpi"><span class="muted">Total refund</span><strong class="mono">{rupiah(onlineStats.refund_total)}</strong></div>
+			</div>
+		{/if}
+
+		<div class="toolbar">
+			<div class="toolbar-group">
+				<div class="search-box">
+					<span class="search-ico"><Icon name="search" size={16} /></span>
+					<input class="input" placeholder="Cari referensi, tagihan, penyewa" bind:value={onlineQ} oninput={() => { onlinePage = 1; loadOnline(); }} />
+				</div>
+				<select class="select" style="width:160px;height:36px" bind:value={onlineMethod} onchange={() => { onlinePage = 1; loadOnline(); }}>
+					<option value="">Semua metode</option>
+					<option value="qris">QRIS Dinamis</option>
+					<option value="bank_transfer">Virtual Account</option>
+				</select>
+				<select class="select" style="width:160px;height:36px" bind:value={onlineStatus} onchange={() => { onlinePage = 1; loadOnline(); }}>
+					<option value="">Semua status</option>
+					<option value="pending">Menunggu</option>
+					<option value="succeeded">Berhasil</option>
+					<option value="expired">Kedaluwarsa</option>
+					<option value="failed">Gagal</option>
+					<option value="cancelled">Dibatalkan</option>
+					<option value="refunded">Refund</option>
+				</select>
+			</div>
+		</div>
+
+		<div class="card-flush">
+			{#if onlineItems.length === 0}
+				<EmptyState icon="card" title="Belum ada transaksi online" description="Transaksi QRIS Dinamis dan Virtual Account dari portal penyewa akan tampil di sini." />
+			{:else}
+				<div class="table-wrap desktop-table">
+					<table class="data">
+						<thead>
+							<tr>
+								<th>Referensi</th>
+								<th>Penyewa</th>
+								<th>Metode</th>
+								<th>Provider</th>
+								<th class="text-right">Nominal</th>
+								<th>Status</th>
+								<th>Dibuat</th>
+							</tr>
+						</thead>
+						<tbody>
+							{#each onlineItems as tx}
+								{@const sm = attemptStatusMap[tx.status] ?? { label: tx.status, badge: 'neutral' }}
+								<tr>
+									<td>
+										<button type="button" class="link-btn mono" onclick={() => openOnlineDetail(tx.id)}>{tx.provider_reference}</button>
+										{#if tx.is_test === 1}<span class="sandbox-tag mono">TEST</span>{/if}
+									</td>
+									<td>
+										<div style="font-weight:500">{tx.tenant_name}</div>
+										<div class="muted mono" style="font-size:12px">{tx.invoice_number} · {tx.room_number}</div>
+									</td>
+									<td>{tx.payment_method === 'qris' ? 'QRIS' : `VA ${tx.bank_code?.toUpperCase() ?? ''}`}</td>
+									<td class="secondary mono" style="font-size:12px">{tx.provider}</td>
+									<td class="text-right mono" style="font-weight:500">{rupiah(tx.total_amount)}</td>
+									<td><StatusBadge status={sm.badge} label={sm.label} /></td>
+									<td class="secondary" style="font-size:12px">{dateTimeId(tx.created_at)}</td>
+								</tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
+				<div class="mobile-list">
+					{#each onlineItems as tx}
+						{@const sm = attemptStatusMap[tx.status] ?? { label: tx.status, badge: 'neutral' }}
+						<button type="button" class="mobile-row-card" style="width:100%;border:0;text-align:left" onclick={() => openOnlineDetail(tx.id)}>
+							<div class="mobile-row-top">
+								<span style="font-weight:500">{tx.tenant_name}</span>
+								<StatusBadge status={sm.badge} label={sm.label} />
+							</div>
+							<div class="mobile-row-meta">
+								<span class="mono">{tx.payment_method === 'qris' ? 'QRIS' : `VA ${tx.bank_code?.toUpperCase() ?? ''}`}</span>
+								<span class="mono">{rupiah(tx.total_amount)}</span>
+							</div>
+						</button>
+					{/each}
+				</div>
+				<Pagination page={onlinePage} {perPage} total={onlineTotal} onpage={(p) => { onlinePage = p; loadOnline(); }} />
+			{/if}
+		</div>
+	{:else if tab === 'proofs'}
 		{#if proofs.length === 0}
 			<div class="card"><EmptyState icon="wallet" title="Belum ada bukti pembayaran masuk" /></div>
 		{:else}
@@ -314,19 +593,120 @@
 				{/each}
 			</div>
 		{/if}
+	{:else}
+		<div class="card-flush">
+			{#if reconItems.length === 0}
+				<EmptyState icon="check" title="Tidak ada selisih rekonsiliasi" description="Semua transaksi gateway cocok dengan saldo tagihan." />
+			{:else}
+				<div class="table-wrap">
+					<table class="data">
+						<thead>
+							<tr>
+								<th>Referensi</th>
+								<th>Jenis selisih</th>
+								<th class="text-right">Diharapkan</th>
+								<th class="text-right">Diterima</th>
+								<th>Status</th>
+								<th class="text-right">Aksi</th>
+							</tr>
+						</thead>
+						<tbody>
+							{#each reconItems as rc}
+								<tr>
+									<td class="mono">{rc.provider_reference}</td>
+									<td>
+										<div style="font-weight:500">{reconLabel[rc.discrepancy_type] ?? rc.discrepancy_type}</div>
+										{#if rc.notes}<div class="muted" style="font-size:12px;max-width:340px">{rc.notes}</div>{/if}
+									</td>
+									<td class="text-right mono">{rupiah(rc.expected_amount)}</td>
+									<td class="text-right mono">{rupiah(rc.actual_amount)}</td>
+									<td><StatusBadge status={rc.status === 'open' ? 'overdue' : 'paid'} label={rc.status === 'open' ? 'Terbuka' : 'Selesai'} /></td>
+									<td class="text-right">
+										{#if rc.status === 'open' && auth.isOwner}
+											<button type="button" class="btn btn-secondary btn-sm" onclick={() => (resolveTarget = rc)}>Selesaikan</button>
+										{/if}
+									</td>
+								</tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
+			{/if}
+		</div>
 	{/if}
 </div>
 
+<!-- Online Transaction Detail Modal -->
+<Modal open={!!detailTx} title="Detail transaksi online" subtitle={detailTx?.provider_reference ?? ''} width="lg" onclose={() => (detailTx = null)}>
+	{#if detailTx}
+		{@const sm = attemptStatusMap[detailTx.status] ?? { label: detailTx.status, badge: 'neutral' }}
+		<div style="display:flex;flex-direction:column;gap:16px">
+			<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+				<StatusBadge status={sm.badge} label={sm.label} />
+				<div style="display:flex;gap:8px">
+					<button type="button" class="btn btn-secondary btn-sm" onclick={() => detailTx && syncTx(detailTx.id)} disabled={busy}>
+						<Icon name="refresh" size={14} />
+						<span>Sinkronkan</span>
+					</button>
+					{#if auth.isOwner && detailTx.status === 'succeeded'}
+						<button type="button" class="btn btn-danger btn-sm" onclick={() => { refundTarget = detailTx; refundAmount = detailTx?.amount ?? 0; }}>
+							Refund
+						</button>
+					{/if}
+				</div>
+			</div>
+
+			<dl class="d-kv">
+				<dt>Provider</dt><dd class="mono">{detailTx.provider}{detailTx.is_test === 1 ? ' (sandbox)' : ''}</dd>
+				<dt>ID transaksi</dt><dd class="mono">{detailTx.provider_transaction_id ?? '-'}</dd>
+				<dt>Metode</dt><dd>{detailTx.payment_method === 'qris' ? 'QRIS Dinamis' : `Virtual Account ${detailTx.bank_code?.toUpperCase() ?? ''}`}</dd>
+				{#if detailTx.virtual_account_number}
+					<dt>No. Virtual Account</dt><dd class="mono">{detailTx.virtual_account_number}</dd>
+				{/if}
+				<dt>Nominal / Biaya / Total</dt>
+				<dd class="mono">{rupiah(detailTx.amount)} / {rupiah(detailTx.provider_fee)} / <strong>{rupiah(detailTx.total_amount)}</strong></dd>
+				<dt>Kuitansi</dt><dd class="mono">{detailTx.receipt_number ?? '-'}</dd>
+				<dt>Kedaluwarsa</dt><dd>{dateTimeId(detailTx.expires_at)}</dd>
+				<dt>Dibayar pada</dt><dd>{detailTx.paid_at ? dateTimeId(detailTx.paid_at) : '-'}</dd>
+			</dl>
+
+			<div>
+				<h3 style="margin-bottom:8px">Log webhook ({detailTx.webhooks.length})</h3>
+				{#if detailTx.webhooks.length === 0}
+					<p class="muted" style="font-size:13px">Belum ada event webhook diterima.</p>
+				{:else}
+					<div class="wh-list">
+						{#each detailTx.webhooks as wh}
+							<div class="wh-row">
+								<span class="mono" style="font-size:12px">{wh.event_type} · {wh.processing_status}</span>
+								<span class="muted" style="font-size:12px">{wh.signature_verified === 1 ? 'Signature valid' : 'Tidak valid'} · {dateTimeId(wh.received_at)}</span>
+							</div>
+						{/each}
+					</div>
+				{/if}
+			</div>
+
+			{#if detailTx.refunds.length > 0}
+				<div>
+					<h3 style="margin-bottom:8px">Riwayat refund</h3>
+					<div class="wh-list">
+						{#each detailTx.refunds as rf}
+							<div class="wh-row">
+								<span class="mono" style="font-size:12px">{rupiah(rf.amount)} ({rf.status})</span>
+								<span class="muted" style="font-size:12px">{rf.reason}</span>
+							</div>
+						{/each}
+					</div>
+				</div>
+			{/if}
+		</div>
+	{/if}
+</Modal>
+
 <Modal open={!!acceptProof} title="Verifikasi bukti & catat pembayaran" subtitle={acceptProof ? `${acceptProof.tenant_name} · ${acceptProof.invoice_number}` : ''} width="sm" onclose={() => (acceptProof = null)}>
 	<form id="accept-form" onsubmit={submitAccept} style="display:flex;flex-direction:column;gap:14px">
-		<div class="field">
-			<label for="af-amt">Nominal diterima (Rp)</label>
-			<input id="af-amt" type="number" min="1" class="input mono" bind:value={acceptForm.amount} required />
-		</div>
-		<div class="field">
-			<label for="af-date">Tanggal bayar</label>
-			<input id="af-date" type="date" class="input" bind:value={acceptForm.paid_at} required />
-		</div>
+		<div class="field"><label for="af-amt">Nominal diterima (Rp)</label><input id="af-amt" type="number" min="1" class="input mono" bind:value={acceptForm.amount} required /></div>
+		<div class="field"><label for="af-date">Tanggal bayar</label><input id="af-date" type="date" class="input" bind:value={acceptForm.paid_at} required /></div>
 		<div class="field">
 			<label for="af-met">Metode</label>
 			<select id="af-met" class="select" bind:value={acceptForm.method}>
@@ -336,10 +716,7 @@
 				<option value="other">Lainnya</option>
 			</select>
 		</div>
-		<div class="field">
-			<label for="af-ref">Referensi mutasi (opsional)</label>
-			<input id="af-ref" class="input mono" bind:value={acceptForm.reference} />
-		</div>
+		<div class="field"><label for="af-ref">Referensi mutasi (opsional)</label><input id="af-ref" class="input mono" bind:value={acceptForm.reference} /></div>
 	</form>
 	{#snippet footer()}
 		<button type="button" class="btn btn-secondary" onclick={() => (acceptProof = null)}>Batal</button>
@@ -360,23 +737,49 @@
 	onclose={() => (rejectTarget = null)}
 />
 
+<ConfirmDialog
+	open={!!refundTarget}
+	title="Proses refund transaksi"
+	message={refundTarget ? `Refund sebesar ${rupiah(refundAmount)} untuk ${refundTarget.provider_reference}. Pembayaran asli tetap disimpan untuk jejak audit.` : ''}
+	confirmLabel="Proses refund"
+	danger
+	requireReason
+	reasonLabel="Alasan refund"
+	{busy}
+	onconfirm={submitRefund}
+	onclose={() => (refundTarget = null)}
+/>
+
+<ConfirmDialog
+	open={!!resolveTarget}
+	title="Selesaikan rekonsiliasi"
+	message={resolveTarget ? `Catat penyelesaian untuk selisih ${resolveTarget.provider_reference}.` : ''}
+	confirmLabel="Tandai selesai"
+	requireReason
+	reasonLabel="Catatan penyelesaian"
+	{busy}
+	onconfirm={doResolveRecon}
+	onclose={() => (resolveTarget = null)}
+/>
+
 <style>
-	.row-link { font-weight: 500; }
-	.row-link:hover { color: var(--accent-ink); text-decoration: underline; }
+	.row-link, .link-btn { font-weight: 500; border: 0; background: transparent; padding: 0; color: var(--text); }
+	.row-link:hover, .link-btn:hover { color: var(--accent-ink); text-decoration: underline; }
+	.sandbox-tag { font-size: 10px; margin-left: 6px; padding: 1px 5px; border-radius: 4px; background: var(--pending-soft); color: var(--pending); }
+	.on-kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--s-3); margin-bottom: var(--s-4); }
+	.on-kpi { padding: var(--s-4); display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+	.on-kpi strong { font-size: 18px; font-weight: 500; }
+	.d-kv { display: grid; grid-template-columns: 160px 1fr; gap: 8px 16px; font-size: 13px; margin: 0; }
+	.d-kv dt { color: var(--text-muted); }
+	.d-kv dd { margin: 0; }
+	.wh-list { display: flex; flex-direction: column; gap: 6px; }
+	.wh-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; flex-wrap: wrap; }
 	.proof-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: var(--s-4); }
 	.proof-item { display: flex; flex-direction: column; gap: var(--s-3); }
 	.pi-top { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--s-2); }
-	.pi-preview {
-		height: 140px;
-		border-radius: var(--r-md);
-		background: var(--bg);
-		border: 1px solid var(--border);
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		overflow: hidden;
-	}
+	.pi-preview { height: 140px; border-radius: var(--r-md); background: var(--bg); border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; overflow: hidden; }
 	.pi-preview img { width: 100%; height: 100%; object-fit: cover; }
 	.pi-meta { display: flex; justify-content: space-between; font-size: 12px; }
 	.pi-actions { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-2); margin-top: auto; padding-top: var(--s-2); border-top: 1px solid var(--border); }
+	@media (max-width: 1024px) { .on-kpis { grid-template-columns: repeat(2, 1fr); } }
 </style>

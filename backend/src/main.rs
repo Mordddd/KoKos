@@ -13,6 +13,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .init();
 
     let cfg = Config::from_env();
+    cfg.payment
+        .validate()
+        .map_err(|e| format!("Konfigurasi payment gateway gagal: {e}"))?;
     std::fs::create_dir_all(&cfg.upload_dir)?;
 
     let pool = db::connect(&cfg).await?;
@@ -31,7 +34,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     let addr = cfg.bind_addr.clone();
     let listener = tokio::net::TcpListener::bind(&addr).await?;
-    tracing::info!(addr = %addr, sqlite = cfg.is_sqlite(), "server Kosan berjalan");
+    tracing::info!(
+        addr = %addr,
+        sqlite = cfg.is_sqlite(),
+        payment_provider = %cfg.payment.provider,
+        payment_env = %cfg.payment.environment.as_str(),
+        "server Kosan berjalan"
+    );
 
     let state = app::AppState::new(pool, cfg);
     axum::serve(listener, app::router(state))

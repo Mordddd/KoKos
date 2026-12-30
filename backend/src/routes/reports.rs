@@ -317,6 +317,67 @@ pub async fn summary(
         })
         .collect();
 
+    // Online payment breakdown (gross, provider fees, net, refunds, sandbox separation)
+    let mut on_q = Qb::new(
+        "SELECT \
+         COALESCE(CAST(SUM(CASE WHEN pay.provider IS NOT NULL AND pay.is_test = 0 AND pay.method = 'qris' THEN pay.amount ELSE 0 END) AS BIGINT), 0), \
+         COALESCE(CAST(SUM(CASE WHEN pay.provider IS NOT NULL AND pay.is_test = 0 AND pay.method = 'transfer' THEN pay.amount ELSE 0 END) AS BIGINT), 0), \
+         COALESCE(CAST(SUM(CASE WHEN pay.provider IS NULL AND pay.method IN ('transfer', 'cash', 'other', 'qris') THEN pay.amount ELSE 0 END) AS BIGINT), 0), \
+         COALESCE(CAST(SUM(CASE WHEN pay.provider IS NOT NULL AND pay.is_test = 0 THEN COALESCE(pay.gross_amount, pay.amount) ELSE 0 END) AS BIGINT), 0), \
+         COALESCE(CAST(SUM(CASE WHEN pay.provider IS NOT NULL AND pay.is_test = 0 THEN pay.provider_fee ELSE 0 END) AS BIGINT), 0), \
+         COALESCE(CAST(SUM(CASE WHEN pay.provider IS NOT NULL AND pay.is_test = 0 THEN COALESCE(pay.net_amount, pay.amount) ELSE 0 END) AS BIGINT), 0), \
+         COALESCE(CAST(SUM(CASE WHEN pay.is_test = 1 THEN pay.amount ELSE 0 END) AS BIGINT), 0) \
+         FROM payments pay JOIN invoices i ON i.id = pay.invoice_id \
+         WHERE pay.organization_id = ",
+    );
+    on_q.bind_i(user.org_id);
+    on_q.push(" AND pay.voided_at IS NULL AND pay.paid_at >= ").bind_s(&from);
+    on_q.push(" AND pay.paid_at <= ").bind_s(&to);
+    if let Some(pid) = p.property_id {
+        on_q.push(" AND i.property_id = ").bind_i(pid);
+    }
+    let (qris_income, va_income, manual_income, gross_online, fees_online, net_online, sandbox_test_total): (i64, i64, i64, i64, i64, i64, i64) =
+        on_q.query_as().fetch_one(&st.db).await?;
+
+    let refunds_total: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(CAST(SUM(amount) AS BIGINT), 0) FROM payment_refunds \
+         WHERE organization_id = $1 AND status = 'succeeded' AND SUBSTR(created_at, 1, 10) >= $2 AND SUBSTR(created_at, 1, 10) <= $3",
+    )
+    .bind(user.org_id)
+    .bind(&from)
+    .bind(&to)
+    .fetch_one(&st.db)
+    .await?;
+
+    let (tx_succeeded, tx_pending, tx_failed): (i64, i64, i64) = sqlx::query_as(
+        "SELECT \
+         COALESCE(CAST(SUM(CASE WHEN status = 'succeeded' THEN 1 ELSE 0 END) AS BIGINT), 0), \
+         COALESCE(CAST(SUM(CASE WHEN status IN ('created', 'pending') THEN 1 ELSE 0 END) AS BIGINT), 0), \
+         COALESCE(CAST(SUM(CASE WHEN status IN ('failed', 'expired') THEN 1 ELSE 0 END) AS BIGINT), 0) \
+         FROM payment_attempts WHERE organization_id = $1 AND SUBSTR(created_at, 1, 10) >= $2 AND SUBSTR(created_at, 1, 10) <= $3",
+    )
+    .bind(user.org_id)
+    .bind(&from)
+    .bind(&to)
+    .fetch_one(&st.db)
+    .await?;
+
+    let by_provider_rows: Vec<(String, i64, i64, i64)> = sqlx::query_as(
+        "SELECT COALESCE(provider, 'manual'), COUNT(*), COALESCE(CAST(SUM(amount) AS BIGINT), 0), \
+         COALESCE(CAST(SUM(provider_fee) AS BIGINT), 0) \
+         FROM payments WHERE organization_id = $1 AND voided_at IS NULL AND paid_at >= $2 AND paid_at <= $3 \
+         GROUP BY COALESCE(provider, 'manual') ORDER BY 3 DESC",
+    )
+    .bind(user.org_id)
+    .bind(&from)
+    .bind(&to)
+    .fetch_all(&st.db)
+    .await?;
+    let by_provider: Vec<Value> = by_provider_rows
+        .into_iter()
+        .map(|(provider, count, amount, fee)| json!({ "provider": provider, "count": count, "amount": amount, "fee": fee }))
+        .collect();
+
     Ok(Json(json!({
         "from": from,
         "to": to,
@@ -329,6 +390,20 @@ pub async fn summary(
         "outstanding_total": outstanding_total,
         "overdue_total": overdue_total,
         "overdue_count": overdue_count,
+        "online_summary": {
+            "qris_income": qris_income,
+            "bank_transfer_income": va_income,
+            "manual_income": manual_income,
+            "gross_online": gross_online,
+            "provider_fees_total": fees_online,
+            "net_received_total": net_online - refunds_total,
+            "refunds_total": refunds_total,
+            "sandbox_test_total": sandbox_test_total,
+            "succeeded_count": tx_succeeded,
+            "pending_count": tx_pending,
+            "failed_count": tx_failed,
+            "by_provider": by_provider,
+        },
         "occupancy": {
             "total": total_rooms,
             "occupied": total_occ,

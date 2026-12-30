@@ -17,8 +17,21 @@
 		invoice_prefix: 'INV',
 		reminder_template: '',
 		payment_info: '',
-		upcoming_days: 5
+		upcoming_days: 5,
+		manual_bank_name: '',
+		manual_account_holder: '',
+		manual_account_number: '',
+		manual_instructions: ''
 	});
+	let gateway = $state<{
+		provider: string;
+		environment: string;
+		configured: boolean;
+		enable_qris: boolean;
+		enable_bank_transfer: boolean;
+		enable_manual_transfer: boolean;
+		default_expiry_minutes: number;
+	} | null>(null);
 	let users = $state<TeamUser[]>([]);
 	let pwForm = $state({ current: '', new: '' });
 	let busy = $state(false);
@@ -26,7 +39,7 @@
 	let uForm = $state({ name: '', email: '', role: 'staff', password: '' });
 
 	async function load() {
-		const s = await api<typeof form>('/settings');
+		const s = await api<typeof form & { gateway?: typeof gateway }>('/settings');
 		form = {
 			name: s.name,
 			phone: s.phone ?? '',
@@ -34,8 +47,13 @@
 			invoice_prefix: s.invoice_prefix,
 			reminder_template: s.reminder_template,
 			payment_info: s.payment_info ?? '',
-			upcoming_days: s.upcoming_days
+			upcoming_days: s.upcoming_days,
+			manual_bank_name: s.manual_bank_name ?? '',
+			manual_account_holder: s.manual_account_holder ?? '',
+			manual_account_number: s.manual_account_number ?? '',
+			manual_instructions: s.manual_instructions ?? ''
 		};
+		gateway = s.gateway ?? null;
 		if (auth.isOwner) {
 			users = await api<TeamUser[]>('/users');
 		}
@@ -145,6 +163,22 @@
 					<label for="s-pay">Informasi pembayaran (rekening / QRIS)</label>
 					<textarea id="s-pay" class="textarea mono" rows="2" bind:value={form.payment_info} disabled={!auth.isOwner}></textarea>
 				</div>
+				<div class="field">
+					<label for="s-mbank">Bank transfer manual</label>
+					<input id="s-mbank" class="input" bind:value={form.manual_bank_name} disabled={!auth.isOwner} placeholder="Contoh: BCA" />
+				</div>
+				<div class="field">
+					<label for="s-mnum">Nomor rekening manual</label>
+					<input id="s-mnum" class="input mono" bind:value={form.manual_account_number} disabled={!auth.isOwner} placeholder="037-441-8820" />
+				</div>
+				<div class="field form-span-2">
+					<label for="s-mholder">Nama pemilik rekening manual</label>
+					<input id="s-mholder" class="input" bind:value={form.manual_account_holder} disabled={!auth.isOwner} placeholder="Hendra Wijaya" />
+				</div>
+				<div class="field form-span-2">
+					<label for="s-minstr">Instruksi transfer manual</label>
+					<textarea id="s-minstr" class="textarea" rows="2" bind:value={form.manual_instructions} disabled={!auth.isOwner} placeholder="Cantumkan nomor kamar lalu unggah bukti transfer"></textarea>
+				</div>
 				<div class="field form-span-2">
 					<label for="s-tpl">Templat pengingat WhatsApp</label>
 					<textarea id="s-tpl" class="textarea" rows="3" bind:value={form.reminder_template} disabled={!auth.isOwner}></textarea>
@@ -161,6 +195,26 @@
 				{/if}
 			</form>
 		</section>
+
+		{#if gateway}
+			<section class="card">
+				<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:var(--s-3)">
+					<div>
+						<h2>Status payment gateway</h2>
+						<p class="muted" style="font-size:13px">Dikonfigurasi lewat environment variable backend (kunci rahasia tidak pernah dikirim ke browser)</p>
+					</div>
+					<span class="mono" style="font-size:12px;padding:3px 8px;border-radius:6px;background:{gateway.environment === 'production' ? 'var(--paid-soft)' : 'var(--pending-soft)'};color:{gateway.environment === 'production' ? 'var(--paid)' : 'var(--pending)'}">
+						{gateway.environment.toUpperCase()}
+					</span>
+				</div>
+				<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;font-size:13px">
+					<div><span class="muted">Provider</span><div class="mono" style="font-weight:500">{gateway.provider}</div></div>
+					<div><span class="muted">QRIS Dinamis</span><div style="font-weight:500">{gateway.enable_qris ? 'Aktif' : 'Nonaktif'}</div></div>
+					<div><span class="muted">Virtual Account</span><div style="font-weight:500">{gateway.enable_bank_transfer ? 'Aktif' : 'Nonaktif'}</div></div>
+					<div><span class="muted">Batas bayar</span><div class="mono" style="font-weight:500">{gateway.default_expiry_minutes} menit</div></div>
+				</div>
+			</section>
+		{/if}
 
 		<section class="card">
 			<div style="display:flex;justify-content:space-between;align-items:center">

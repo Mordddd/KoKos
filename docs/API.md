@@ -114,3 +114,22 @@ Semua endpoint berada di bawah prefix `/api`. Respons dan body menggunakan JSON 
 | `POST` | `/api/users` | Owner | Tambah akun tim |
 | `PUT` | `/api/users/{id}` | Owner | Ubah / nonaktifkan akun tim |
 | `GET` | `/api/portal` | Tenant | Ringkasan portal khusus penyewa yang sedang masuk |
+
+## Pembayaran Online, QRIS Dinamis, Webhook & Rekonsiliasi
+
+| Method | Path | Akses | Keterangan |
+| --- | --- | --- | --- |
+| `GET` | `/api/payments/methods` | Autentikasi | Daftar metode aktif (`qris`, `bank_transfer`, `manual_transfer`), daftar bank provider, status sandbox, & rekening manual |
+| `GET` | `/api/invoices/{id}/payment-attempts` | Staff+ / Penyewa pemilik | Daftar transaksi online untuk sebuah tagihan |
+| `POST` | `/api/invoices/{id}/payment-attempts` | Staff+ / Penyewa pemilik | Buat transaksi QRIS Dinamis / VA `{ payment_method, bank_code?, amount?, idempotency_key? }` |
+| `GET` | `/api/payment-attempts/{id}` | Staff+ / Penyewa pemilik | Detail transaksi online beserta kuitansi bila sudah lunas |
+| `GET` | `/api/payment-attempts/{id}/status` | Staff+ / Penyewa pemilik | Status ringkas & sisa waktu untuk polling frontend (auto-expire) |
+| `POST` | `/api/payment-attempts/{id}/cancel` | Staff+ / Penyewa pemilik | Batalkan transaksi menunggu & lepas reservasi saldo |
+| `POST` | `/api/webhooks/payments/{provider}` | Signature Provider | Webhook verifikasi otomatis (tanpa CSRF/sesi; wajib signature valid) |
+| `POST` | `/api/sandbox/simulate-webhook` | Sandbox Only (`404` di prod) | Simulasi webhook HMAC-SHA256 (`succeeded` / `failed` / `expired`) |
+| `GET` | `/api/owner/payments` | Staff+ | Statistik pembayaran online + tabel paginasi `payment_attempts` |
+| `GET` | `/api/owner/payments/{id}` | Staff+ | Detail transaksi, log event webhook, dan riwayat refund |
+| `POST` | `/api/owner/payments/{id}/sync` | Staff+ | Sinkronisasi status langsung ke provider |
+| `POST` | `/api/owner/payments/{id}/refund` | Owner | Proses refund (menyimpan catatan terpisah di `payment_refunds`) |
+| `GET` | `/api/owner/payments/reconciliation` | Staff+ | Daftar selisih rekonsiliasi (`open` / `resolved` / `ignored`) |
+| `POST` | `/api/owner/payments/reconciliation/{id}/resolve` | Owner | Selesaikan atau abaikan item rekonsiliasi dengan catatan |

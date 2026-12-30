@@ -23,18 +23,34 @@ pub struct OrgSettings {
     pub reminder_template: String,
     pub payment_info: Option<String>,
     pub upcoming_days: i64,
+    pub manual_bank_name: Option<String>,
+    pub manual_account_holder: Option<String>,
+    pub manual_account_number: Option<String>,
+    pub manual_instructions: Option<String>,
 }
 
-pub async fn get(State(st): State<AppState>, user: CurrentUser) -> AppResult<Json<OrgSettings>> {
+pub async fn get(State(st): State<AppState>, user: CurrentUser) -> AppResult<Json<Value>> {
     user.staff()?;
     let org: OrgSettings = sqlx::query_as(
-        "SELECT id, name, phone, address, invoice_prefix, reminder_template, payment_info, upcoming_days \
+        "SELECT id, name, phone, address, invoice_prefix, reminder_template, payment_info, upcoming_days, \
+         manual_bank_name, manual_account_holder, manual_account_number, manual_instructions \
          FROM organizations WHERE id = $1",
     )
     .bind(user.org_id)
     .fetch_one(&st.db)
     .await?;
-    Ok(Json(org))
+    let pcfg = &st.payment.cfg;
+    let mut val = serde_json::to_value(org).unwrap_or(json!({}));
+    val["gateway"] = json!({
+        "provider": st.payment.provider.name(),
+        "environment": pcfg.environment.as_str(),
+        "configured": pcfg.is_configured(),
+        "enable_qris": pcfg.enable_qris,
+        "enable_bank_transfer": pcfg.enable_bank_transfer,
+        "enable_manual_transfer": pcfg.enable_manual_transfer,
+        "default_expiry_minutes": pcfg.default_expiry_minutes,
+    });
+    Ok(Json(val))
 }
 
 #[derive(Deserialize)]
@@ -46,6 +62,10 @@ pub struct SettingsBody {
     pub reminder_template: String,
     pub payment_info: Option<String>,
     pub upcoming_days: i64,
+    pub manual_bank_name: Option<String>,
+    pub manual_account_holder: Option<String>,
+    pub manual_account_number: Option<String>,
+    pub manual_instructions: Option<String>,
 }
 
 pub async fn update(
@@ -66,7 +86,9 @@ pub async fn update(
     let mut tx = st.db.begin().await?;
     sqlx::query(
         "UPDATE organizations SET name = $1, phone = $2, address = $3, invoice_prefix = $4, \
-         reminder_template = $5, payment_info = $6, upcoming_days = $7 WHERE id = $8",
+         reminder_template = $5, payment_info = $6, upcoming_days = $7, \
+         manual_bank_name = $8, manual_account_holder = $9, manual_account_number = $10, manual_instructions = $11 \
+         WHERE id = $12",
     )
     .bind(b.name.trim())
     .bind(opt(&b.phone))
@@ -75,6 +97,10 @@ pub async fn update(
     .bind(b.reminder_template.trim())
     .bind(opt(&b.payment_info))
     .bind(b.upcoming_days)
+    .bind(opt(&b.manual_bank_name))
+    .bind(opt(&b.manual_account_holder))
+    .bind(opt(&b.manual_account_number))
+    .bind(opt(&b.manual_instructions))
     .bind(user.org_id)
     .execute(&mut *tx)
     .await?;

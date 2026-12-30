@@ -3,7 +3,7 @@
 	import Icon from './Icon.svelte';
 
 	type Props = {
-		icon?: 'inbox' | 'buildings' | 'bed' | 'users' | 'bill' | 'wallet' | 'bell' | 'chart';
+		icon?: 'inbox' | 'buildings' | 'bed' | 'users' | 'bill' | 'wallet' | 'bell' | 'chart' | 'card' | 'check';
 		title: string;
 		description?: string;
 		action?: Snippet;
