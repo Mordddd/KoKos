@@ -221,6 +221,28 @@ fn midtrans_signature_uses_dedicated_signature_secret_key_not_server_key() {
     // 10. Automated refund support matches official Midtrans policy (QRIS yes, VA/bank_transfer no).
     assert!(gw.supports_automated_refund("qris"));
     assert!(!gw.supports_automated_refund("bank_transfer"));
+
+    // 11. `capture` with MISSING payment_type stays Pending (never blindly treated as credit_card!).
+    let no_ptype = json!({
+        "order_id": order_id,
+        "status_code": status_code,
+        "gross_amount": gross_amount,
+        "signature_key": valid_sig,
+        "currency": "IDR",
+        "transaction_status": "capture",
+        "fraud_status": "accept",
+        "transaction_id": "tx-002",
+        "merchant_id": merchant_id
+    });
+    assert_eq!(
+        gw.verify_webhook(&serde_json::to_vec(&no_ptype).unwrap(), &headers).unwrap().status,
+        AttemptStatus::Pending
+    );
+
+    // 12. Inconsistent status_code ("407") with "settlement" MUST be rejected!
+    let bad_sc_sig = MidtransGateway::compute_signature(order_id, "407", gross_amount, sig_secret);
+    let bad_sc_settle = make_payload(order_id, "407", gross_amount, &bad_sc_sig, Some(merchant_id), "IDR", "settlement", "qris", None);
+    assert!(gw.verify_webhook(&bad_sc_settle, &headers).is_err());
 }
 
 #[test]
@@ -766,6 +788,199 @@ async fn sqlite_upgrade_migration_0001_0002_to_0003_preserves_existing_records()
     .execute(&pool)
     .await
     .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn review_regressions_double_void_cancel_race_overpayment_credit_and_cross_org_webhooks() {
+    let tmp = tmp_dir("rev");
+    let cfg = make_sandbox_cfg(tmp.clone(), "sqlite::memory:".into());
+    let pool = db::connect(&cfg).await.unwrap();
+    db::migrate(&pool, &cfg).await.unwrap();
+    seed::seed_if_empty(&pool, &cfg.upload_dir).await.unwrap();
+    let app = app::router(app::AppState::new(pool.clone(), cfg));
+
+    let owner = login(&app, "pemilik@koscendana.id").await;
+    let budi = login(&app, "budi@penyewa.id").await;
+    let sari = login(&app, "sari@penyewa.id").await;
+    let (_, _, bp) = send(&app, Method::GET, "/api/portal", Some(&budi), None).await;
+    let budi_inv = bp["current_invoices"][0]["id"].as_i64().unwrap();
+    let (_, _, sp) = send(&app, Method::GET, "/api/portal", Some(&sari), None).await;
+    let sari_inv = sp["current_invoices"][0]["id"].as_i64().unwrap();
+    let sari_rem = sp["current_invoices"][0]["total"].as_i64().unwrap()
+        - sp["current_invoices"][0]["paid"].as_i64().unwrap();
+
+    // 1. Invoice cannot be cancelled while an active pending online attempt exists!
+    let (st, _, sari_att) = send(
+        &app,
+        Method::POST,
+        &format!("/api/invoices/{sari_inv}/payment-attempts"),
+        Some(&sari),
+        Some(json!({ "payment_method": "qris" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st_can, _, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/invoices/{sari_inv}/cancel"),
+        Some(&owner),
+        Some(json!({ "reason": "Coba batal saat ada QR aktif" })),
+    )
+    .await;
+    assert_eq!(st_can, StatusCode::CONFLICT);
+
+    // 2. Overpayment conflict creates an explicit `customer_credits` liability AND reconciliation row!
+    let sari_att_id = sari_att["id"].as_i64().unwrap();
+    let sari_ref = sari_att["provider_reference"].as_str().unwrap().to_string();
+    assert_eq!(
+        send(&app, Method::POST, &format!("/api/payment-attempts/{sari_att_id}/cancel"), Some(&sari), None).await.0,
+        StatusCode::OK
+    );
+    let (st_mp, _, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/invoices/{sari_inv}/payments"),
+        Some(&owner),
+        Some(json!({
+            "amount": sari_rem,
+            "paid_at": time::today_str(),
+            "method": "cash",
+            "notes": "Bayar tunai"
+        })),
+    )
+    .await;
+    assert_eq!(st_mp, StatusCode::OK);
+
+    let late_ev = json!({
+        "event_id": "evt-sari-overpay-1",
+        "reference": sari_ref,
+        "status": "succeeded",
+        "amount": sari_rem,
+        "currency": "IDR"
+    });
+    let raw = serde_json::to_vec(&late_ev).unwrap();
+    let sig = SandboxSimGateway::sign_payload(&raw, TEST_WH_SECRET);
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/webhooks/payments/sandbox_sim")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(SIGNATURE_HEADER, sig)
+                .body(Body::from(raw))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let credit_cnt: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM customer_credits WHERE payment_attempt_id = $1 AND status = 'open' AND amount = $2",
+    )
+    .bind(sari_att_id)
+    .bind(sari_rem)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(credit_cnt, 1, "overpayment conflict MUST record customer_credits liability");
+
+    // 3. Cannot void a gateway payment that already has an active/succeeded refund!
+    let (_, _, qris) = send(
+        &app,
+        Method::POST,
+        &format!("/api/invoices/{budi_inv}/payment-attempts"),
+        Some(&budi),
+        Some(json!({ "payment_method": "qris", "amount": 100_000 })),
+    )
+    .await;
+    let qris_id = qris["id"].as_i64().unwrap();
+    let qris_ref = qris["provider_reference"].as_str().unwrap().to_string();
+    let settle = json!({
+        "event_id": "evt-budi-norevoid",
+        "reference": qris_ref,
+        "status": "succeeded",
+        "amount": 100_000,
+        "currency": "IDR"
+    });
+    let raw2 = serde_json::to_vec(&settle).unwrap();
+    let sig2 = SandboxSimGateway::sign_payload(&raw2, TEST_WH_SECRET);
+    let resp2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/webhooks/payments/sandbox_sim")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(SIGNATURE_HEADER, sig2)
+                .body(Body::from(raw2))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let out2: Value = serde_json::from_slice(&resp2.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let pay_id = out2["payment_id"].as_i64().unwrap();
+    assert_eq!(
+        send(
+            &app,
+            Method::POST,
+            &format!("/api/owner/payments/{qris_id}/refund"),
+            Some(&owner),
+            Some(json!({ "amount": 25_000, "reason": "Tes refund" })),
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let (st_void, _, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/payments/{pay_id}/void"),
+        Some(&owner),
+        Some(json!({ "reason": "Coba void setelah refund" })),
+    )
+    .await;
+    assert_eq!(st_void, StatusCode::CONFLICT, "must block voiding a refunded payment");
+
+    // 4. Cross-org webhook isolation: Owner of Org 2 MUST NOT see or retry Org 1's webhooks!
+    let org2_id: i64 = sqlx::query_scalar(
+        "INSERT INTO organizations (name, invoice_prefix, reminder_template, upcoming_days, created_at) \
+         VALUES ('Kos Lain', 'KSL', 'Halo', 5, '2026-12-01T00:00:00+07:00') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let pw_hash = kosan_server::auth::hash_password("kosan1234").unwrap();
+    sqlx::query(
+        "INSERT INTO users (organization_id, name, email, password_hash, role, active, created_at) \
+         VALUES ($1, 'Owner Lain', 'owner2@koslain.id', $2, 'owner', 1, '2026-12-01T00:00:00+07:00')",
+    )
+    .bind(org2_id)
+    .bind(pw_hash)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let owner2 = login(&app, "owner2@koslain.id").await;
+    let (st_w2, _, list2) = send(&app, Method::GET, "/api/owner/webhooks", Some(&owner2), None).await;
+    assert_eq!(st_w2, StatusCode::OK);
+    assert_eq!(list2["total"].as_i64(), Some(0), "Org 2 must not see Org 1 webhooks");
+
+    let wh1_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM payment_webhook_events WHERE provider_event_id = 'evt-budi-norevoid'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let (st_retry2, _, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/owner/webhooks/{wh1_id}/retry"),
+        Some(&owner2),
+        None,
+    )
+    .await;
+    assert_eq!(st_retry2, StatusCode::NOT_FOUND, "Org 2 must not retry Org 1 webhook");
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

@@ -94,9 +94,9 @@ impl MidtransGateway {
             "settlement" => Ok(AttemptStatus::Succeeded),
             "capture" => {
                 // QRIS and Virtual Account settle via `settlement`; `capture` only applies
-                // to capture-capable payment types (e.g. credit_card) with fraud_status == "accept".
-                let is_card = matches!(payment_type, Some("credit_card") | None);
-                if !is_card {
+                // to explicitly identified capture-capable payment types (credit_card)
+                // with fraud_status == "accept".
+                if payment_type != Some("credit_card") {
                     return Ok(AttemptStatus::Pending);
                 }
                 match fraud_status {
@@ -597,6 +597,12 @@ impl PaymentProvider for MidtransGateway {
         let fraud = data["fraud_status"].as_str();
         let payment_type = data["payment_type"].as_str();
         let mapped = Self::map_status_strict(tx_status, fraud, payment_type)?;
+        // Guard against inconsistent status_code vs settlement status.
+        if mapped == AttemptStatus::Succeeded && !status_code.starts_with('2') {
+            return Err(PaymentError::InvalidWebhook(format!(
+                "status_code '{status_code}' tidak konsisten dengan status '{tx_status}'"
+            )));
+        }
         let tx_id = data["transaction_id"]
             .as_str()
             .filter(|s| !s.trim().is_empty())

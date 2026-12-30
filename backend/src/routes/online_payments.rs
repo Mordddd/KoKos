@@ -145,8 +145,13 @@ pub async fn get_attempt(
     user: CurrentUser,
     Path(id): Path<i64>,
 ) -> AppResult<Json<Value>> {
-    let _ = st.payment.load_attempt_authorized(&user, id).await?;
-    let attempt = st.payment.sync_attempt(id, false).await?;
+    let existing_check = st.payment.load_attempt_authorized(&user, id).await?;
+    let should_query = existing_check.status == "created"
+        && matches!(
+            existing_check.creation_state.as_str(),
+            "creation_unknown" | "pending_provider"
+        );
+    let attempt = st.payment.sync_attempt(id, should_query).await?;
     let receipt = load_receipt_for_attempt(&st, attempt.id).await?;
     let inv: (String, String, String, String, i64, String) = sqlx::query_as(
         "SELECT number, period, property_name, room_number, total, due_date FROM invoices WHERE id = $1",
@@ -172,8 +177,13 @@ pub async fn attempt_status(
     user: CurrentUser,
     Path(id): Path<i64>,
 ) -> AppResult<Json<Value>> {
-    let _ = st.payment.load_attempt_authorized(&user, id).await?;
-    let attempt = st.payment.sync_attempt(id, false).await?;
+    let existing_check = st.payment.load_attempt_authorized(&user, id).await?;
+    let should_query = existing_check.status == "created"
+        && matches!(
+            existing_check.creation_state.as_str(),
+            "creation_unknown" | "pending_provider"
+        );
+    let attempt = st.payment.sync_attempt(id, should_query).await?;
     let receipt = load_receipt_for_attempt(&st, attempt.id).await?;
     let remaining_seconds = chrono::DateTime::parse_from_rfc3339(&attempt.expires_at)
         .map(|exp| (exp - time::now()).num_seconds().max(0))
@@ -328,6 +338,7 @@ pub async fn owner_list(
 
     let is_prod = st.is_production();
     let pay_env_f = crate::billing::env_filter("", is_prod);
+    let pay_p_env_f = crate::billing::env_filter("p", is_prod);
     let today_total: i64 = sqlx::query_scalar(&format!(
         "SELECT COALESCE(CAST(SUM(amount) AS BIGINT), 0) FROM payments \
          WHERE organization_id = $1 AND voided_at IS NULL AND paid_at = $2{pay_env_f}"
@@ -357,18 +368,23 @@ pub async fn owner_list(
     .fetch_one(&st.db)
     .await?;
 
-    let refund_total: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(CAST(SUM(amount) AS BIGINT), 0) FROM payment_refunds \
-         WHERE organization_id = $1 AND workflow_status = 'succeeded'",
-    )
+    let refund_total: i64 = sqlx::query_scalar(&format!(
+        "SELECT COALESCE(CAST(SUM(r.amount) AS BIGINT), 0) FROM payment_refunds r \
+         JOIN payments p ON p.id = r.payment_id \
+         WHERE r.organization_id = $1 AND r.workflow_status = 'succeeded'{pay_p_env_f}"
+    ))
     .bind(user.org_id)
     .fetch_one(&st.db)
     .await?;
 
     let failed_webhooks: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM payment_webhook_events \
-         WHERE processing_status IN ('retryable', 'failed_permanent', 'failed')",
+        "SELECT COUNT(*) FROM payment_webhook_events w \
+         WHERE w.processing_status IN ('retryable', 'failed_permanent', 'failed') \
+           AND (w.provider_reference IS NULL OR EXISTS ( \
+               SELECT 1 FROM payment_attempts a WHERE a.provider_reference = w.provider_reference AND a.organization_id = $1 \
+           ))",
     )
+    .bind(user.org_id)
     .fetch_one(&st.db)
     .await?;
 
@@ -385,10 +401,30 @@ pub async fn owner_list(
         w.push(" AND a.is_test = 0");
     }
     if let Some(s) = p.status.as_deref().filter(|s| {
-        ["created", "pending", "succeeded", "failed", "expired", "cancelled", "refunded"]
-            .contains(s)
+        [
+            "created",
+            "pending_provider",
+            "creation_unknown",
+            "pending",
+            "succeeded",
+            "failed",
+            "expired",
+            "cancelled",
+            "refunded",
+        ]
+        .contains(s)
     }) {
-        w.push(" AND a.status = ").bind_s(s);
+        match s {
+            "pending_provider" => {
+                w.push(" AND a.status = 'created' AND a.creation_state = 'pending_provider'");
+            }
+            "creation_unknown" => {
+                w.push(" AND a.status = 'created' AND a.creation_state = 'creation_unknown'");
+            }
+            _ => {
+                w.push(" AND a.status = ").bind_s(s);
+            }
+        }
     }
     if let Some(m) = p.method.as_deref().filter(|m| ["qris", "bank_transfer"].contains(m)) {
         w.push(" AND a.payment_method = ").bind_s(m);
@@ -580,7 +616,13 @@ pub async fn owner_webhooks(
     Query(p): Query<ListParams>,
 ) -> AppResult<Json<Page<WebhookEventRow>>> {
     user.owner()?;
-    let mut w = Qb::new(" WHERE 1=1");
+    let mut w = Qb::new(
+        " WHERE (provider_reference IS NULL OR EXISTS ( \
+         SELECT 1 FROM payment_attempts a WHERE a.provider_reference = payment_webhook_events.provider_reference \
+           AND a.organization_id = ",
+    );
+    w.bind_i(user.org_id);
+    w.push("))");
     if let Some(s) = p.status.as_deref().filter(|s| {
         ["received", "processing", "processed", "retryable", "failed_permanent", "failed"]
             .contains(s)

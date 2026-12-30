@@ -239,6 +239,11 @@ impl PaymentService {
             Ok(st) => {
                 let now = time::now_str();
                 if st.status == AttemptStatus::Succeeded {
+                    // Only auto-settle on recovery when provider explicitly returns an amount
+                    // matching the attempt's total_amount (never fabricate missing amounts).
+                    let Some(provider_amount) = st.amount else {
+                        return Ok(attempt.clone());
+                    };
                     let ev = VerifiedWebhook {
                         provider_event_id: format!(
                             "recover:{}:{}:{}",
@@ -250,16 +255,19 @@ impl PaymentService {
                         provider_transaction_id: st.provider_transaction_id,
                         event_type: "recovery_sync".into(),
                         status: st.status,
-                        amount: st.amount.unwrap_or(attempt.total_amount),
+                        amount: provider_amount,
                         currency: "IDR".into(),
                         paid_at: st.paid_at,
                     };
                     let _ = self.apply_verified_event(self.provider.name(), &ev).await?;
                 } else {
+                    // Guard against downgrading an attempt that a concurrent webhook already settled!
                     sqlx::query(
                         "UPDATE payment_attempts SET status = $1, creation_state = 'confirmed', \
                          provider_transaction_id = COALESCE($2, provider_transaction_id), \
-                         failure_reason = NULL, updated_at = $3 WHERE id = $4",
+                         failure_reason = NULL, updated_at = $3 \
+                         WHERE id = $4 AND status = 'created' \
+                           AND creation_state IN ('creation_unknown', 'pending_provider')",
                     )
                     .bind(st.status.as_str())
                     .bind(st.provider_transaction_id.as_deref())
@@ -614,7 +622,7 @@ impl PaymentService {
                 .bind(id)
                 .fetch_one(&mut *tx)
                 .await?;
-        if current.status == "succeeded" {
+        if current.status == "succeeded" || current.status == "refunded" {
             return Err(AppError::conflict(
                 "Transaksi yang sudah berhasil tidak bisa dibatalkan",
             ));
@@ -622,7 +630,28 @@ impl PaymentService {
         if current.status == "cancelled" || current.status == "expired" {
             return Ok(current);
         }
+        let is_uncertain = current.status == "created"
+            && matches!(
+                current.creation_state.as_str(),
+                "creation_unknown" | "pending_provider"
+            );
         tx.commit().await?;
+
+        // Before cancelling an uncertain attempt, check provider status so we never
+        // release a reservation for a transaction the provider actually accepted!
+        if is_uncertain {
+            let recovered = self.recover_uncertain_attempt(&current).await?;
+            if recovered.status == "succeeded" {
+                return Err(AppError::conflict(
+                    "Transaksi ini ternyata sudah berhasil dibayar di provider",
+                ));
+            }
+            if recovered.effective_status() == "creation_unknown" && !user.is_staff() {
+                return Err(AppError::conflict(
+                    "Status transaksi belum dapat dipastikan oleh provider. Tunggu beberapa saat lalu cek ulang.",
+                ));
+            }
+        }
 
         // Ask provider to expire (best effort outside write lock).
         let _ = self.provider.expire_payment(&current.provider_reference).await;
@@ -630,23 +659,26 @@ impl PaymentService {
         let mut tx2 = db::begin_write_tx(&self.db, self.is_sqlite).await?;
         db::lock_invoice(&mut tx2, self.is_sqlite, initial.invoice_id).await?;
         let now = time::now_str();
-        sqlx::query(
+        let affected = sqlx::query(
             "UPDATE payment_attempts SET status = 'cancelled', creation_state = 'confirmed', \
              cancelled_at = $1, updated_at = $1 WHERE id = $2 AND status IN ('created', 'pending')",
         )
         .bind(&now)
         .bind(id)
         .execute(&mut *tx2)
-        .await?;
-        audit::log(
-            &mut *tx2,
-            user,
-            "payment_attempt.cancel",
-            "invoice",
-            current.invoice_id,
-            format!("Membatalkan transaksi online {}", current.provider_reference),
-        )
-        .await?;
+        .await?
+        .rows_affected();
+        if affected > 0 {
+            audit::log(
+                &mut *tx2,
+                user,
+                "payment_attempt.cancel",
+                "invoice",
+                current.invoice_id,
+                format!("Membatalkan transaksi online {}", current.provider_reference),
+            )
+            .await?;
+        }
         tx2.commit().await?;
 
         self.load_attempt(id).await
@@ -986,20 +1018,33 @@ impl PaymentService {
         if self.provider.name() == "midtrans" {
             let order_id = data["order_id"]
                 .as_str()
+                .filter(|s| !s.trim().is_empty())
                 .ok_or_else(|| PaymentError::InvalidWebhook("order_id kosong".into()))?;
-            let status_code = data["status_code"].as_str().unwrap_or("200");
+            let status_code = data["status_code"]
+                .as_str()
+                .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))
+                .ok_or_else(|| PaymentError::InvalidWebhook("status_code tidak valid".into()))?;
             let gross_amount = data["gross_amount"]
                 .as_str()
+                .filter(|s| !s.trim().is_empty())
                 .ok_or_else(|| PaymentError::InvalidWebhook("gross_amount kosong".into()))?;
             let tx_status = data["transaction_status"]
                 .as_str()
+                .filter(|s| !s.trim().is_empty())
                 .ok_or_else(|| PaymentError::InvalidWebhook("transaction_status kosong".into()))?;
-            let tx_id = data["transaction_id"].as_str().unwrap_or(order_id);
+            let currency = data["currency"].as_str().unwrap_or("IDR").trim().to_uppercase();
+            if currency != "IDR" {
+                return Err(PaymentError::InvalidWebhook(format!("Mata uang '{currency}' tidak didukung")));
+            }
+            let tx_id = data["transaction_id"].as_str().filter(|s| !s.trim().is_empty()).unwrap_or(order_id);
             let mapped = MidtransGateway::map_status_strict(
                 tx_status,
                 data["fraud_status"].as_str(),
                 data["payment_type"].as_str(),
             )?;
+            if mapped == AttemptStatus::Succeeded && !status_code.starts_with('2') {
+                return Err(PaymentError::InvalidWebhook("status_code tidak konsisten dengan settlement".into()));
+            }
             Ok(VerifiedWebhook {
                 provider_event_id: format!("{tx_id}:{tx_status}:{status_code}"),
                 provider_reference: order_id.to_string(),
@@ -1007,25 +1052,31 @@ impl PaymentService {
                 event_type: tx_status.to_string(),
                 status: mapped,
                 amount: super::types::parse_rupiah_decimal(gross_amount)?,
-                currency: data["currency"].as_str().unwrap_or("IDR").to_uppercase(),
+                currency,
                 paid_at: data["settlement_time"].as_str().map(String::from),
             })
         } else {
             let event_id = data["event_id"]
                 .as_str()
+                .filter(|s| !s.trim().is_empty())
                 .ok_or_else(|| PaymentError::InvalidWebhook("event_id kosong".into()))?;
             let reference = data["reference"]
                 .as_str()
+                .filter(|s| !s.trim().is_empty())
                 .ok_or_else(|| PaymentError::InvalidWebhook("reference kosong".into()))?;
             let status_str = data["status"]
                 .as_str()
+                .filter(|s| !s.trim().is_empty())
                 .ok_or_else(|| PaymentError::InvalidWebhook("status kosong".into()))?;
             let status = AttemptStatus::parse(status_str)
                 .ok_or_else(|| PaymentError::InvalidWebhook(format!("status invalid: {status_str}")))?;
             let amount = match &data["amount"] {
-                Value::Number(n) => n.as_i64().unwrap_or(0),
+                Value::Number(n) => n
+                    .as_i64()
+                    .filter(|v| *v > 0)
+                    .ok_or_else(|| PaymentError::InvalidAmount("nominal harus positif".into()))?,
                 Value::String(s) => super::types::parse_rupiah_decimal(s)?,
-                _ => 0,
+                _ => return Err(PaymentError::InvalidWebhook("amount wajib diisi".into())),
             };
             Ok(VerifiedWebhook {
                 provider_event_id: event_id.to_string(),
@@ -1063,9 +1114,32 @@ impl PaymentService {
         count
     }
 
-    /// Owner manual retry for a `retryable` or `failed_permanent` verified webhook event.
+    /// Owner manual retry for a `retryable` or `failed_permanent` verified webhook event
+    /// belonging strictly to the owner's organization.
     pub async fn manual_retry_webhook(&self, owner: &CurrentUser, event_id: i64) -> AppResult<WebhookOutcome> {
         owner.owner()?;
+        let pref: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT provider_reference FROM payment_webhook_events WHERE id = $1",
+        )
+        .bind(event_id)
+        .fetch_optional(&self.db)
+        .await?;
+        let Some(pref_opt) = pref else {
+            return Err(AppError::NotFound);
+        };
+        if let Some(ref pref) = pref_opt {
+            let owned: Option<i64> = sqlx::query_scalar(
+                "SELECT organization_id FROM payment_attempts WHERE provider_reference = $1",
+            )
+            .bind(pref)
+            .fetch_optional(&self.db)
+            .await?;
+            if let Some(org_id) = owned {
+                if org_id != owner.org_id {
+                    return Err(AppError::NotFound);
+                }
+            }
+        }
         let n = sqlx::query(
             "UPDATE payment_webhook_events \
              SET processing_status = 'retryable', next_retry_at = NULL, dead_lettered_at = NULL \
@@ -1511,7 +1585,7 @@ impl PaymentService {
                 })
             }
             other => {
-                if attempt.status == "succeeded" {
+                if matches!(attempt.status.as_str(), "succeeded" | "refunded") {
                     tx.commit().await?;
                     return Ok(WebhookOutcome {
                         ok: true,
@@ -1525,7 +1599,7 @@ impl PaymentService {
                 sqlx::query(
                     "UPDATE payment_attempts SET status = $1, creation_state = 'confirmed', \
                      provider_transaction_id = COALESCE($2, provider_transaction_id), \
-                     updated_at = $3 WHERE id = $4",
+                     updated_at = $3 WHERE id = $4 AND status NOT IN ('succeeded', 'refunded')",
                 )
                 .bind(other.as_str())
                 .bind(ev.provider_transaction_id.as_deref())
@@ -1658,7 +1732,7 @@ impl PaymentService {
             RefundWorkflowStatus::ManualProcessing
         };
         let now = time::now_str();
-        let rid: i64 = sqlx::query_scalar(
+        let rid: i64 = match sqlx::query_scalar(
             "INSERT INTO payment_refunds (organization_id, payment_id, payment_attempt_id, provider, \
              amount, reason, status, idempotency_key, refund_method, workflow_status, \
              destination_account, requested_by, approved_by, created_at, updated_at) \
@@ -1677,7 +1751,30 @@ impl PaymentService {
         .bind(owner.id)
         .bind(&now)
         .fetch_one(&mut *tx)
-        .await?;
+        .await
+        {
+            Ok(id) => id,
+            Err(e) if is_unique_violation(&e) => {
+                let (id, rref, st, wf, amt): (i64, Option<String>, String, String, i64) = sqlx::query_as(
+                    "SELECT id, provider_refund_ref, status, workflow_status, amount FROM payment_refunds \
+                     WHERE idempotency_key = $1 AND organization_id = $2",
+                )
+                .bind(&idem_key)
+                .bind(owner.org_id)
+                .fetch_one(&mut *tx)
+                .await?;
+                tx.commit().await?;
+                return Ok(json!({
+                    "id": id,
+                    "refund_ref": rref,
+                    "status": st,
+                    "workflow_status": wf,
+                    "amount": amt,
+                    "duplicate": true,
+                }));
+            }
+            Err(e) => return Err(e.into()),
+        };
 
         if !automated_supported {
             audit::log(
@@ -1719,12 +1816,12 @@ impl PaymentService {
         let now2 = time::now_str();
         match resp {
             Ok(r) => {
-                let mut tx2 = db::begin_write_tx(&self.db, self.is_sqlite).await?;
+        let mut tx2 = db::begin_write_tx(&self.db, self.is_sqlite).await?;
                 db::lock_invoice(&mut tx2, self.is_sqlite, attempt.invoice_id).await?;
-                let wf = if r.status == "succeeded" {
-                    RefundWorkflowStatus::Succeeded
-                } else {
-                    RefundWorkflowStatus::PendingProvider
+                let wf = match r.status.as_str() {
+                    "succeeded" => RefundWorkflowStatus::Succeeded,
+                    "failed" => RefundWorkflowStatus::Failed,
+                    _ => RefundWorkflowStatus::PendingProvider,
                 };
                 sqlx::query(
                     "UPDATE payment_refunds SET provider_refund_ref = $1, status = $2, \
@@ -1740,6 +1837,14 @@ impl PaymentService {
                 .await?;
 
                 if r.status == "succeeded" {
+                    // Re-compute cumulative succeeded refunds INSIDE tx2 (never rely on stale pre-HTTP sum).
+                    let total_succeeded: i64 = sqlx::query_scalar(
+                        "SELECT COALESCE(CAST(SUM(amount) AS BIGINT), 0) FROM payment_refunds \
+                         WHERE payment_id = $1 AND workflow_status = 'succeeded'",
+                    )
+                    .bind(payment_id)
+                    .fetch_one(&mut *tx2)
+                    .await?;
                     Self::apply_refund_adjustment(
                         &mut tx2,
                         owner,
@@ -1747,7 +1852,7 @@ impl PaymentService {
                         payment_id,
                         rid,
                         ref_amount,
-                        already_refunded + ref_amount >= paid_amount,
+                        total_succeeded >= paid_amount,
                         reason.trim(),
                     )
                     .await?;
@@ -1825,27 +1930,32 @@ impl PaymentService {
         let mut tx = db::begin_write_tx(&self.db, self.is_sqlite).await?;
         db::lock_invoice(&mut tx, self.is_sqlite, attempt_initial.invoice_id).await?;
 
-        let paid_amount: i64 = sqlx::query_scalar("SELECT amount FROM payments WHERE id = $1")
-            .bind(payment_id)
-            .fetch_one(&mut *tx)
-            .await?;
-        let prior_succeeded: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(CAST(SUM(amount) AS BIGINT), 0) FROM payment_refunds \
-             WHERE payment_id = $1 AND workflow_status = 'succeeded'",
-        )
-        .bind(payment_id)
-        .fetch_one(&mut *tx)
-        .await?;
-
         let now = time::now_str();
-        sqlx::query(
+        let updated = sqlx::query(
             "UPDATE payment_refunds SET provider_refund_ref = $1, status = 'succeeded', \
-             workflow_status = 'succeeded', completed_at = $2, updated_at = $2 WHERE id = $3",
+             workflow_status = 'succeeded', completed_at = $2, updated_at = $2 \
+             WHERE id = $3 AND workflow_status = 'manual_processing'",
         )
         .bind(transfer_ref.trim())
         .bind(&now)
         .bind(refund_id)
         .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if updated == 0 {
+            return Err(AppError::conflict("Refund manual ini sudah diproses oleh sesi lain"));
+        }
+
+        let paid_amount: i64 = sqlx::query_scalar("SELECT amount FROM payments WHERE id = $1")
+            .bind(payment_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        let total_succeeded: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(CAST(SUM(amount) AS BIGINT), 0) FROM payment_refunds \
+             WHERE payment_id = $1 AND workflow_status = 'succeeded'",
+        )
+        .bind(payment_id)
+        .fetch_one(&mut *tx)
         .await?;
 
         Self::apply_refund_adjustment(
@@ -1855,7 +1965,7 @@ impl PaymentService {
             payment_id,
             refund_id,
             ref_amount,
-            prior_succeeded + ref_amount >= paid_amount,
+            total_succeeded >= paid_amount,
             &reason,
         )
         .await?;
@@ -1939,68 +2049,22 @@ impl PaymentService {
         .fetch_one(&self.db)
         .await?;
 
-        let mut checked = 0i64;
-        let mut mismatches = 0i64;
+        let sweep_res: AppResult<(i64, i64)> = async {
+            let mut checked = 0i64;
+            let mut mismatches = 0i64;
 
-        // 1. Detect succeeded attempts missing a ledger entry in `payments`.
-        let missing_ledger: Vec<(i64, i64, String, i64)> = sqlx::query_as(
-            "SELECT a.id, a.invoice_id, a.provider_reference, a.amount \
-             FROM payment_attempts a \
-             WHERE a.organization_id = $1 AND a.status = 'succeeded' \
-               AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.payment_attempt_id = a.id) \
-               AND NOT EXISTS (SELECT 1 FROM payment_reconciliations r WHERE r.payment_attempt_id = a.id AND r.status = 'open')",
-        )
-        .bind(org_id)
-        .fetch_all(&self.db)
-        .await?;
-        for (aid, inv_id, pref, amt) in missing_ledger {
-            checked += 1;
-            mismatches += 1;
-            let mut tx = db::begin_write_tx(&self.db, self.is_sqlite).await?;
-            Self::record_reconciliation(
-                &mut tx,
-                org_id,
-                Some(inv_id),
-                Some(aid),
-                None,
-                self.provider.name(),
-                &pref,
-                "status_mismatch",
-                amt,
-                0,
-                "Transaksi berstatus berhasil tetapi belum memiliki entri buku besar payments.",
-            )
-            .await?;
-            tx.commit().await?;
-        }
-
-        // 2. Check uncertain `creation_unknown` attempts against provider.
-        let uncertain: Vec<AttemptRow> = sqlx::query_as(
-            "SELECT * FROM payment_attempts \
-             WHERE organization_id = $1 AND status = 'created' AND creation_state = 'creation_unknown'",
-        )
-        .bind(org_id)
-        .fetch_all(&self.db)
-        .await?;
-        for att in uncertain {
-            checked += 1;
-            let after = self.recover_uncertain_attempt(&att).await?;
-            if after.effective_status() == "creation_unknown" {
-                mismatches += 1;
-            }
-        }
-
-        // 3. Flag any sandbox test payment rows accidentally present when running in production.
-        if self.is_production() {
-            let rogue_test: Vec<(i64, i64, String, i64)> = sqlx::query_as(
-                "SELECT p.id, p.invoice_id, COALESCE(p.provider_reference, p.receipt_number), p.amount \
-                 FROM payments p WHERE p.organization_id = $1 AND p.is_test = 1 \
-                   AND NOT EXISTS (SELECT 1 FROM payment_reconciliations r WHERE r.payment_id = p.id AND r.status = 'open')",
+            // 1. Detect succeeded attempts missing a ledger entry in `payments`.
+            let missing_ledger: Vec<(i64, i64, String, i64)> = sqlx::query_as(
+                "SELECT a.id, a.invoice_id, a.provider_reference, a.amount \
+                 FROM payment_attempts a \
+                 WHERE a.organization_id = $1 AND a.status = 'succeeded' \
+                   AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.payment_attempt_id = a.id) \
+                   AND NOT EXISTS (SELECT 1 FROM payment_reconciliations r WHERE r.payment_attempt_id = a.id AND r.status = 'open')",
             )
             .bind(org_id)
             .fetch_all(&self.db)
             .await?;
-            for (pid, inv_id, pref, amt) in rogue_test {
+            for (aid, inv_id, pref, amt) in missing_ledger {
                 checked += 1;
                 mismatches += 1;
                 let mut tx = db::begin_write_tx(&self.db, self.is_sqlite).await?;
@@ -2008,38 +2072,103 @@ impl PaymentService {
                     &mut tx,
                     org_id,
                     Some(inv_id),
+                    Some(aid),
                     None,
-                    Some(pid),
-                    "system",
+                    self.provider.name(),
                     &pref,
                     "status_mismatch",
-                    0,
                     amt,
-                    "PERINGATAN: data pembayaran sandbox (is_test=1) terdeteksi di lingkungan production.",
+                    0,
+                    "Transaksi berstatus berhasil tetapi belum memiliki entri buku besar payments.",
                 )
                 .await?;
                 tx.commit().await?;
             }
+
+            // 2. Check uncertain `creation_unknown` attempts against provider.
+            let uncertain: Vec<AttemptRow> = sqlx::query_as(
+                "SELECT * FROM payment_attempts \
+                 WHERE organization_id = $1 AND status = 'created' AND creation_state = 'creation_unknown'",
+            )
+            .bind(org_id)
+            .fetch_all(&self.db)
+            .await?;
+            for att in uncertain {
+                checked += 1;
+                let after = self.recover_uncertain_attempt(&att).await?;
+                if after.effective_status() == "creation_unknown" {
+                    mismatches += 1;
+                }
+            }
+
+            // 3. Flag any sandbox test payment rows accidentally present when running in production.
+            if self.is_production() {
+                let rogue_test: Vec<(i64, i64, String, i64)> = sqlx::query_as(
+                    "SELECT p.id, p.invoice_id, COALESCE(p.provider_reference, p.receipt_number), p.amount \
+                     FROM payments p WHERE p.organization_id = $1 AND p.is_test = 1 \
+                       AND NOT EXISTS (SELECT 1 FROM payment_reconciliations r WHERE r.payment_id = p.id AND r.status = 'open')",
+                )
+                .bind(org_id)
+                .fetch_all(&self.db)
+                .await?;
+                for (pid, inv_id, pref, amt) in rogue_test {
+                    checked += 1;
+                    mismatches += 1;
+                    let mut tx = db::begin_write_tx(&self.db, self.is_sqlite).await?;
+                    Self::record_reconciliation(
+                        &mut tx,
+                        org_id,
+                        Some(inv_id),
+                        None,
+                        Some(pid),
+                        "system",
+                        &pref,
+                        "status_mismatch",
+                        0,
+                        amt,
+                        "PERINGATAN: data pembayaran sandbox (is_test=1) terdeteksi di lingkungan production.",
+                    )
+                    .await?;
+                    tx.commit().await?;
+                }
+            }
+            Ok((checked, mismatches))
         }
+        .await;
 
         let finished = time::now_str();
-        sqlx::query(
-            "UPDATE reconciliation_runs SET finished_at = $1, status = 'completed', \
-             checked_count = $2, mismatch_count = $3 WHERE id = $4",
-        )
-        .bind(&finished)
-        .bind(checked)
-        .bind(mismatches)
-        .bind(run_id)
-        .execute(&self.db)
-        .await?;
-
-        Ok(json!({
-            "id": run_id,
-            "status": "completed",
-            "checked_count": checked,
-            "mismatch_count": mismatches,
-            "finished_at": finished,
-        }))
+        match sweep_res {
+            Ok((checked, mismatches)) => {
+                sqlx::query(
+                    "UPDATE reconciliation_runs SET finished_at = $1, status = 'completed', \
+                     checked_count = $2, mismatch_count = $3 WHERE id = $4",
+                )
+                .bind(&finished)
+                .bind(checked)
+                .bind(mismatches)
+                .bind(run_id)
+                .execute(&self.db)
+                .await?;
+                Ok(json!({
+                    "id": run_id,
+                    "status": "completed",
+                    "checked_count": checked,
+                    "mismatch_count": mismatches,
+                    "finished_at": finished,
+                }))
+            }
+            Err(e) => {
+                let _ = sqlx::query(
+                    "UPDATE reconciliation_runs SET finished_at = $1, status = 'failed', \
+                     error_message = $2 WHERE id = $3",
+                )
+                .bind(&finished)
+                .bind(e.to_string())
+                .bind(run_id)
+                .execute(&self.db)
+                .await;
+                Err(e)
+            }
+        }
     }
 }

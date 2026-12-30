@@ -334,7 +334,7 @@ pub async fn summary(
         "SELECT \
          COALESCE(CAST(SUM(CASE WHEN pay.provider IS NOT NULL AND pay.is_test = 0 AND pay.method = 'qris' THEN pay.amount ELSE 0 END) AS BIGINT), 0), \
          COALESCE(CAST(SUM(CASE WHEN pay.provider IS NOT NULL AND pay.is_test = 0 AND pay.method = 'transfer' THEN pay.amount ELSE 0 END) AS BIGINT), 0), \
-         COALESCE(CAST(SUM(CASE WHEN pay.provider IS NULL AND pay.method IN ('transfer', 'cash', 'other', 'qris') THEN pay.amount ELSE 0 END) AS BIGINT), 0), \
+         COALESCE(CAST(SUM(CASE WHEN pay.provider IS NULL AND pay.is_test = 0 AND pay.method IN ('transfer', 'cash', 'other', 'qris') THEN pay.amount ELSE 0 END) AS BIGINT), 0), \
          COALESCE(CAST(SUM(CASE WHEN pay.provider IS NOT NULL AND pay.is_test = 0 THEN COALESCE(pay.gross_amount, pay.amount) ELSE 0 END) AS BIGINT), 0), \
          COALESCE(CAST(SUM(CASE WHEN pay.provider IS NOT NULL AND pay.is_test = 0 THEN pay.provider_fee ELSE 0 END) AS BIGINT), 0), \
          COALESCE(CAST(SUM(CASE WHEN pay.provider IS NOT NULL AND pay.is_test = 0 THEN COALESCE(pay.net_amount, pay.amount) ELSE 0 END) AS BIGINT), 0), \
@@ -351,23 +351,27 @@ pub async fn summary(
     let (qris_income, va_income, manual_income, gross_online, fees_online, net_online, sandbox_test_total): (i64, i64, i64, i64, i64, i64, i64) =
         on_q.query_as().fetch_one(&st.db).await?;
 
-    let refunds_total: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(CAST(SUM(amount) AS BIGINT), 0) FROM payment_refunds \
-         WHERE organization_id = $1 AND status = 'succeeded' AND SUBSTR(created_at, 1, 10) >= $2 AND SUBSTR(created_at, 1, 10) <= $3",
-    )
+    let pay_p_f = crate::billing::env_filter("p", is_prod);
+    let refunds_total: i64 = sqlx::query_scalar(&format!(
+        "SELECT COALESCE(CAST(SUM(r.amount) AS BIGINT), 0) FROM payment_refunds r \
+         JOIN payments p ON p.id = r.payment_id \
+         WHERE r.organization_id = $1 AND r.workflow_status = 'succeeded'{pay_p_f} \
+           AND SUBSTR(r.created_at, 1, 10) >= $2 AND SUBSTR(r.created_at, 1, 10) <= $3"
+    ))
     .bind(user.org_id)
     .bind(&from)
     .bind(&to)
     .fetch_one(&st.db)
     .await?;
 
-    let (tx_succeeded, tx_pending, tx_failed): (i64, i64, i64) = sqlx::query_as(
+    let (tx_succeeded, tx_pending, tx_failed): (i64, i64, i64) = sqlx::query_as(&format!(
         "SELECT \
          COALESCE(CAST(SUM(CASE WHEN status = 'succeeded' THEN 1 ELSE 0 END) AS BIGINT), 0), \
          COALESCE(CAST(SUM(CASE WHEN status IN ('created', 'pending') THEN 1 ELSE 0 END) AS BIGINT), 0), \
          COALESCE(CAST(SUM(CASE WHEN status IN ('failed', 'expired') THEN 1 ELSE 0 END) AS BIGINT), 0) \
-         FROM payment_attempts WHERE organization_id = $1 AND SUBSTR(created_at, 1, 10) >= $2 AND SUBSTR(created_at, 1, 10) <= $3",
-    )
+         FROM payment_attempts WHERE organization_id = $1{pay_plain_f} \
+           AND SUBSTR(created_at, 1, 10) >= $2 AND SUBSTR(created_at, 1, 10) <= $3"
+    ))
     .bind(user.org_id)
     .bind(&from)
     .bind(&to)

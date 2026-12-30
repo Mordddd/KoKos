@@ -21,7 +21,8 @@ use serde_json::{json, Value};
 use std::io::Cursor;
 
 const METHODS: [&str; 4] = ["cash", "transfer", "qris", "other"];
-const MAX_IMAGE_DIM: u32 = 8000;
+const MAX_IMAGE_DIM: u32 = 4096;
+const MAX_IMAGE_PIXELS: u64 = 16_000_000;
 
 #[derive(Serialize, sqlx::FromRow)]
 pub struct PaymentListRow {
@@ -365,6 +366,18 @@ pub async fn void(
     }
 
     db::lock_invoice(&mut tx, is_sqlite, invoice_id).await?;
+    let active_refunds: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM payment_refunds \
+         WHERE payment_id = $1 AND workflow_status IN ('requested', 'pending_provider', 'creation_unknown', 'manual_processing', 'succeeded')",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if active_refunds > 0 {
+        return Err(AppError::conflict(
+            "Pembayaran ini sudah memiliki catatan refund. Gunakan alur refund/penyesuaian agar saldo tidak terbuka ganda",
+        ));
+    }
     let now = time::now_str();
     sqlx::query("UPDATE payments SET voided_at = $1, void_reason = $2 WHERE id = $3")
         .bind(&now)
@@ -538,10 +551,10 @@ fn sanitize_proof_upload(raw: &[u8]) -> Result<(Vec<u8>, &'static str, &'static 
     let (w, h) = reader
         .into_dimensions()
         .map_err(|_| AppError::field("file", "Berkas gambar rusak atau tidak dapat dibaca"))?;
-    if w == 0 || h == 0 || w > MAX_IMAGE_DIM || h > MAX_IMAGE_DIM {
+    if w == 0 || h == 0 || w > MAX_IMAGE_DIM || h > MAX_IMAGE_DIM || (w as u64) * (h as u64) > MAX_IMAGE_PIXELS {
         return Err(AppError::field(
             "file",
-            "Dimensi gambar melebihi batas maksimal 8000×8000 piksel",
+            "Dimensi gambar melebihi batas maksimal 4096×4096 piksel (16 MP)",
         ));
     }
 
@@ -709,11 +722,16 @@ pub async fn proof_file(
     let data = tokio::fs::read(&path).await.map_err(|_| AppError::NotFound)?;
 
     let safe_disp = original_name.replace('"', "");
+    let disp = if mime == "application/pdf" {
+        format!("attachment; filename=\"{safe_disp}\"")
+    } else {
+        format!("inline; filename=\"{safe_disp}\"")
+    };
     Ok((
         StatusCode::OK,
         [
             (header::CONTENT_TYPE, mime),
-            (header::CONTENT_DISPOSITION, format!("inline; filename=\"{safe_disp}\"")),
+            (header::CONTENT_DISPOSITION, disp),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
             (header::CONTENT_SECURITY_POLICY, "default-src 'none'; sandbox".to_string()),
         ],

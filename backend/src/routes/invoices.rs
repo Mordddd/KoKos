@@ -762,7 +762,35 @@ pub async fn cancel(
         return Err(AppError::conflict("Tagihan sudah punya pembayaran. Batalkan pembayarannya terlebih dahulu"));
     }
     let mut tx = crate::db::begin_write_tx(&st.db, st.cfg.is_sqlite()).await?;
-    crate::db::lock_invoice(&mut tx, st.cfg.is_sqlite(), id).await?;
+    if !crate::db::lock_invoice(&mut tx, st.cfg.is_sqlite(), id).await? {
+        return Err(AppError::NotFound);
+    }
+    let locked_status: String = sqlx::query_scalar("SELECT status FROM invoices WHERE id = $1")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if locked_status == "cancelled" || locked_status == "carried" {
+        return Err(AppError::conflict("Tagihan ini tidak bisa dibatalkan"));
+    }
+    let paid_sql = billing::paid_sum_sql("i", st.is_production());
+    let locked_paid: i64 = sqlx::query_scalar(&format!(
+        "SELECT {paid_sql} FROM invoices i WHERE i.id = $1"
+    ))
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if locked_paid > 0 {
+        return Err(AppError::conflict("Tagihan sudah punya pembayaran. Batalkan pembayarannya terlebih dahulu"));
+    }
+    let active_attempts: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM payment_attempts WHERE invoice_id = $1 AND status IN ('created', 'pending')",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if active_attempts > 0 {
+        return Err(AppError::conflict("Masih ada transaksi pembayaran online aktif untuk tagihan ini. Batalkan transaksi tersebut terlebih dahulu"));
+    }
     sqlx::query("UPDATE invoices SET status = 'cancelled', cancel_reason = $1, updated_at = $2 WHERE id = $3")
         .bind(b.reason.trim())
         .bind(time::now_str())
