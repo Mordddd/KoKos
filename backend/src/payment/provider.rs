@@ -46,10 +46,7 @@ pub trait PaymentProvider: Send + Sync {
         payment_method == "qris"
     }
 
-    async fn refund_payment(
-        &self,
-        request: RefundRequest,
-    ) -> Result<RefundResponse, PaymentError>;
+    async fn refund_payment(&self, request: RefundRequest) -> Result<RefundResponse, PaymentError>;
 
     fn verify_webhook(
         &self,

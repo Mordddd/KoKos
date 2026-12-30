@@ -49,7 +49,9 @@ fn urlencode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 2);
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
             b' ' => out.push_str("%20"),
             _ => out.push_str(&format!("%{b:02X}")),
         }
@@ -57,34 +59,34 @@ fn urlencode(s: &str) -> String {
     out
 }
 
-pub fn render_template(
-    template: &str,
-    name: &str,
-    period_label: &str,
-    amount_label: &str,
-    due_label: &str,
-    room: &str,
-    property: &str,
-    number: &str,
-) -> String {
+pub struct ReminderVars<'a> {
+    pub name: &'a str,
+    pub period_label: &'a str,
+    pub amount_label: &'a str,
+    pub due_label: &'a str,
+    pub room: &'a str,
+    pub property: &'a str,
+    pub number: &'a str,
+}
+
+pub fn render_template(template: &str, vars: &ReminderVars<'_>) -> String {
     template
-        .replace("[Nama]", name)
-        .replace("[Periode]", period_label)
-        .replace("[Nominal]", amount_label)
-        .replace("[Tanggal]", due_label)
-        .replace("[Kamar]", room)
-        .replace("[Properti]", property)
-        .replace("[Nomor]", number)
+        .replace("[Nama]", vars.name)
+        .replace("[Periode]", vars.period_label)
+        .replace("[Nominal]", vars.amount_label)
+        .replace("[Tanggal]", vars.due_label)
+        .replace("[Kamar]", vars.room)
+        .replace("[Properti]", vars.property)
+        .replace("[Nomor]", vars.number)
 }
 
 pub async fn list(State(st): State<AppState>, user: CurrentUser) -> AppResult<Json<Value>> {
     user.staff()?;
-    let (template, upcoming_days): (String, i64) = sqlx::query_as(
-        "SELECT reminder_template, upcoming_days FROM organizations WHERE id = $1",
-    )
-    .bind(user.org_id)
-    .fetch_one(&st.db)
-    .await?;
+    let (template, upcoming_days): (String, i64) =
+        sqlx::query_as("SELECT reminder_template, upcoming_days FROM organizations WHERE id = $1")
+            .bind(user.org_id)
+            .fetch_one(&st.db)
+            .await?;
 
     let today = time::today();
     let today_s = today.format("%Y-%m-%d").to_string();
@@ -118,18 +120,22 @@ pub async fn list(State(st): State<AppState>, user: CurrentUser) -> AppResult<Js
         }
         let is_overdue = r.due_date < today_s;
         let kind = if is_overdue { "overdue" } else { "upcoming" };
-        let p_label = Period::parse(&r.period).map(|p| p.label()).unwrap_or(r.period.clone());
+        let p_label = Period::parse(&r.period)
+            .map(|p| p.label())
+            .unwrap_or(r.period.clone());
         let amt_label = time::rupiah(remaining);
         let due_label = time::date_label_str(&r.due_date);
         let msg = render_template(
             &template,
-            &r.tenant_name,
-            &p_label,
-            &amt_label,
-            &due_label,
-            &r.room_number,
-            &r.property_name,
-            &r.number,
+            &ReminderVars {
+                name: &r.tenant_name,
+                period_label: &p_label,
+                amount_label: &amt_label,
+                due_label: &due_label,
+                room: &r.room_number,
+                property: &r.property_name,
+                number: &r.number,
+            },
         );
         let wa_url = r
             .tenant_phone
@@ -184,8 +190,16 @@ pub async fn log(
 ) -> AppResult<Json<super::Ok>> {
     user.staff()?;
     let mut c = Check::new();
-    c.when(!["upcoming", "overdue"].contains(&b.kind.as_str()), "kind", "Jenis pengingat tidak valid");
-    c.when(!["whatsapp", "copy"].contains(&b.channel.as_str()), "channel", "Saluran pengingat tidak valid");
+    c.when(
+        !["upcoming", "overdue"].contains(&b.kind.as_str()),
+        "kind",
+        "Jenis pengingat tidak valid",
+    );
+    c.when(
+        !["whatsapp", "copy"].contains(&b.channel.as_str()),
+        "channel",
+        "Saluran pengingat tidak valid",
+    );
     c.require("message", &b.message, "Isi pesan tidak boleh kosong");
     c.finish()?;
 
@@ -212,7 +226,11 @@ pub async fn log(
     .execute(&mut *tx)
     .await?;
 
-    let ch = if b.channel == "whatsapp" { "membuka tautan WhatsApp" } else { "menyalin pesan" };
+    let ch = if b.channel == "whatsapp" {
+        "membuka tautan WhatsApp"
+    } else {
+        "menyalin pesan"
+    };
     audit::log(
         &mut *tx,
         &user,

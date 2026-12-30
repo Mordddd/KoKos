@@ -117,12 +117,11 @@ pub async fn activity(
     Query(p): Query<ListParams>,
 ) -> AppResult<Json<Page<ActivityLogRow>>> {
     user.staff()?;
-    let total: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM activity_logs WHERE organization_id = $1",
-    )
-    .bind(user.org_id)
-    .fetch_one(&st.db)
-    .await?;
+    let total: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM activity_logs WHERE organization_id = $1")
+            .bind(user.org_id)
+            .fetch_one(&st.db)
+            .await?;
     let items: Vec<ActivityLogRow> = sqlx::query_as(
         "SELECT id, action, entity, entity_id, detail, user_name, created_at \
          FROM activity_logs WHERE organization_id = $1 \

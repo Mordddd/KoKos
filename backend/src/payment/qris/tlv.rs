@@ -50,10 +50,11 @@ pub fn parse_tlv(data: &str) -> Result<Vec<Tlv>, QrisError> {
                 reason: "header tag/panjang terpotong",
             });
         }
-        let tag = std::str::from_utf8(&bytes[pos..pos + 2]).map_err(|_| QrisError::MalformedTlv {
-            pos,
-            reason: "tag bukan UTF-8 valid",
-        })?;
+        let tag =
+            std::str::from_utf8(&bytes[pos..pos + 2]).map_err(|_| QrisError::MalformedTlv {
+                pos,
+                reason: "tag bukan UTF-8 valid",
+            })?;
         if !tag.bytes().all(|b| b.is_ascii_digit()) {
             return Err(QrisError::MalformedTlv {
                 pos,
@@ -71,10 +72,12 @@ pub fn parse_tlv(data: &str) -> Result<Vec<Tlv>, QrisError> {
                 reason: "panjang harus berupa 2 digit angka",
             });
         }
-        let length = len_str.parse::<usize>().map_err(|_| QrisError::MalformedTlv {
-            pos,
-            reason: "panjang tidak valid",
-        })?;
+        let length = len_str
+            .parse::<usize>()
+            .map_err(|_| QrisError::MalformedTlv {
+                pos,
+                reason: "panjang tidak valid",
+            })?;
         let val_start = pos + 4;
         let val_end = val_start + length;
         if val_end > bytes.len() {

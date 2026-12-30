@@ -54,7 +54,9 @@ impl Check {
         Self::default()
     }
     pub fn add(&mut self, field: &str, msg: &str) {
-        self.0.entry(field.to_string()).or_insert_with(|| msg.to_string());
+        self.0
+            .entry(field.to_string())
+            .or_insert_with(|| msg.to_string());
     }
     pub fn require(&mut self, field: &str, value: &str, msg: &str) {
         if value.trim().is_empty() {
@@ -94,7 +96,8 @@ impl IntoResponse for AppError {
             AppError::Validation(f) => json!(f),
             _ => json!({}),
         };
-        let body = json!({ "error": { "code": code, "message": self.to_string(), "fields": fields } });
+        let body =
+            json!({ "error": { "code": code, "message": self.to_string(), "fields": fields } });
         (status, Json(body)).into_response()
     }
 }

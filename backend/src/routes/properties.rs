@@ -59,7 +59,11 @@ pub async fn list(
     user.staff()?;
     let mut q = Qb::new(PROPERTY_SELECT);
     q.push(" WHERE p.organization_id = ").bind_i(user.org_id);
-    q.push(if p.archived.unwrap_or(false) { " AND p.archived_at IS NOT NULL" } else { " AND p.archived_at IS NULL" });
+    q.push(if p.archived.unwrap_or(false) {
+        " AND p.archived_at IS NOT NULL"
+    } else {
+        " AND p.archived_at IS NULL"
+    });
     q.push(" ORDER BY p.name ASC");
     Ok(Json(q.query_as::<PropertyRow>().fetch_all(&st.db).await?))
 }
@@ -82,22 +86,50 @@ fn validate_property(b: &PropertyBody) -> AppResult<()> {
     let mut c = Check::new();
     c.require("name", &b.name, "Nama properti wajib diisi");
     c.when(b.name.chars().count() > 120, "name", "Nama terlalu panjang");
-    c.when(ChargeMode::parse(&b.electricity_mode).is_none(), "electricity_mode", "Pilih cara tagih listrik");
-    c.when(ChargeMode::parse(&b.water_mode).is_none(), "water_mode", "Pilih cara tagih air");
-    c.when(b.electricity_rate < 0, "electricity_rate", "Tarif tidak boleh negatif");
+    c.when(
+        ChargeMode::parse(&b.electricity_mode).is_none(),
+        "electricity_mode",
+        "Pilih cara tagih listrik",
+    );
+    c.when(
+        ChargeMode::parse(&b.water_mode).is_none(),
+        "water_mode",
+        "Pilih cara tagih air",
+    );
+    c.when(
+        b.electricity_rate < 0,
+        "electricity_rate",
+        "Tarif tidak boleh negatif",
+    );
     c.when(b.water_rate < 0, "water_rate", "Tarif tidak boleh negatif");
-    c.when(b.internet_fee < 0, "internet_fee", "Biaya tidak boleh negatif");
+    c.when(
+        b.internet_fee < 0,
+        "internet_fee",
+        "Biaya tidak boleh negatif",
+    );
     c.when(
         b.electricity_mode != "included" && b.electricity_rate == 0,
         "electricity_rate",
         "Isi tarif listrik",
     );
-    c.when(b.water_mode != "included" && b.water_rate == 0, "water_rate", "Isi tarif air");
-    c.when(!(1..=28).contains(&b.due_day), "due_day", "Tanggal jatuh tempo antara 1 dan 28");
+    c.when(
+        b.water_mode != "included" && b.water_rate == 0,
+        "water_rate",
+        "Isi tarif air",
+    );
+    c.when(
+        !(1..=28).contains(&b.due_day),
+        "due_day",
+        "Tanggal jatuh tempo antara 1 dan 28",
+    );
     c.finish()
 }
 
-pub async fn create(State(st): State<AppState>, user: CurrentUser, Json(b): Json<PropertyBody>) -> AppResult<Json<Value>> {
+pub async fn create(
+    State(st): State<AppState>,
+    user: CurrentUser,
+    Json(b): Json<PropertyBody>,
+) -> AppResult<Json<Value>> {
     user.owner()?;
     validate_property(&b)?;
     let mut tx = st.db.begin().await?;
@@ -120,7 +152,15 @@ pub async fn create(State(st): State<AppState>, user: CurrentUser, Json(b): Json
     .bind(time::now_str())
     .fetch_one(&mut *tx)
     .await?;
-    audit::log(&mut *tx, &user, "property.create", "property", id, format!("Menambah properti {}", b.name.trim())).await?;
+    audit::log(
+        &mut *tx,
+        &user,
+        "property.create",
+        "property",
+        id,
+        format!("Menambah properti {}", b.name.trim()),
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(json!({ "id": id })))
 }
@@ -178,7 +218,11 @@ pub async fn update(
     Ok(Json(json!({ "id": id })))
 }
 
-pub async fn archive(State(st): State<AppState>, user: CurrentUser, Path(id): Path<i64>) -> AppResult<Json<super::Ok>> {
+pub async fn archive(
+    State(st): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<super::Ok>> {
     user.owner()?;
     let occupied: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM rooms r JOIN properties p ON p.id = r.property_id \
@@ -189,7 +233,9 @@ pub async fn archive(State(st): State<AppState>, user: CurrentUser, Path(id): Pa
     .fetch_one(&st.db)
     .await?;
     if occupied > 0 {
-        return Err(AppError::conflict("Masih ada kamar yang terisi. Selesaikan sewa penyewa terlebih dahulu"));
+        return Err(AppError::conflict(
+            "Masih ada kamar yang terisi. Selesaikan sewa penyewa terlebih dahulu",
+        ));
     }
     let mut tx = st.db.begin().await?;
     let n = sqlx::query("UPDATE properties SET archived_at = $1 WHERE id = $2 AND organization_id = $3 AND archived_at IS NULL")
@@ -202,19 +248,33 @@ pub async fn archive(State(st): State<AppState>, user: CurrentUser, Path(id): Pa
     if n == 0 {
         return Err(AppError::NotFound);
     }
-    audit::log(&mut *tx, &user, "property.archive", "property", id, "Mengarsipkan properti").await?;
+    audit::log(
+        &mut *tx,
+        &user,
+        "property.archive",
+        "property",
+        id,
+        "Mengarsipkan properti",
+    )
+    .await?;
     tx.commit().await?;
     Ok(ok())
 }
 
 /// Permanent delete is only allowed for a property that never produced an invoice.
-pub async fn remove(State(st): State<AppState>, user: CurrentUser, Path(id): Path<i64>) -> AppResult<Json<super::Ok>> {
+pub async fn remove(
+    State(st): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<super::Ok>> {
     user.owner()?;
-    let owned: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM properties WHERE id = $1 AND organization_id = $2")
-        .bind(id)
-        .bind(user.org_id)
-        .fetch_one(&st.db)
-        .await?;
+    let owned: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM properties WHERE id = $1 AND organization_id = $2",
+    )
+    .bind(id)
+    .bind(user.org_id)
+    .fetch_one(&st.db)
+    .await?;
     if owned == 0 {
         return Err(AppError::NotFound);
     }
@@ -230,13 +290,29 @@ pub async fn remove(State(st): State<AppState>, user: CurrentUser, Path(id): Pat
         return Err(AppError::conflict("Properti ini punya riwayat sewa atau tagihan. Arsipkan saja agar riwayat tetap tersimpan"));
     }
     let mut tx = st.db.begin().await?;
-    sqlx::query("DELETE FROM meter_readings WHERE room_id IN (SELECT id FROM rooms WHERE property_id = $1)")
+    sqlx::query(
+        "DELETE FROM meter_readings WHERE room_id IN (SELECT id FROM rooms WHERE property_id = $1)",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM rooms WHERE property_id = $1")
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("DELETE FROM rooms WHERE property_id = $1").bind(id).execute(&mut *tx).await?;
-    sqlx::query("DELETE FROM properties WHERE id = $1").bind(id).execute(&mut *tx).await?;
-    audit::log(&mut *tx, &user, "property.delete", "property", id, "Menghapus properti").await?;
+    sqlx::query("DELETE FROM properties WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    audit::log(
+        &mut *tx,
+        &user,
+        "property.delete",
+        "property",
+        id,
+        "Menghapus properti",
+    )
+    .await?;
     tx.commit().await?;
     Ok(ok())
 }
@@ -282,7 +358,11 @@ pub struct RoomParams {
     pub q: Option<String>,
 }
 
-pub async fn rooms(State(st): State<AppState>, user: CurrentUser, Query(p): Query<RoomParams>) -> AppResult<Json<Vec<RoomRow>>> {
+pub async fn rooms(
+    State(st): State<AppState>,
+    user: CurrentUser,
+    Query(p): Query<RoomParams>,
+) -> AppResult<Json<Vec<RoomRow>>> {
     user.staff()?;
     let mut q = Qb::new("");
     q.args.push(crate::db::Val::S(time::today_str()));
@@ -292,7 +372,11 @@ pub async fn rooms(State(st): State<AppState>, user: CurrentUser, Query(p): Quer
     if let Some(pid) = p.property_id {
         q.push(" AND r.property_id = ").bind_i(pid);
     }
-    if let Some(s) = p.status.as_deref().filter(|s| ["available", "occupied", "maintenance"].contains(s)) {
+    if let Some(s) = p
+        .status
+        .as_deref()
+        .filter(|s| ["available", "occupied", "maintenance"].contains(s))
+    {
         q.push(" AND r.status = ").bind_s(s);
     }
     if let Some(term) = p.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -305,12 +389,20 @@ pub async fn rooms(State(st): State<AppState>, user: CurrentUser, Query(p): Quer
     Ok(Json(q.query_as::<RoomRow>().fetch_all(&st.db).await?))
 }
 
-pub async fn detail(State(st): State<AppState>, user: CurrentUser, Path(id): Path<i64>) -> AppResult<Json<Value>> {
+pub async fn detail(
+    State(st): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Value>> {
     user.staff()?;
     let mut q = Qb::new(PROPERTY_SELECT);
     q.push(" WHERE p.organization_id = ").bind_i(user.org_id);
     q.push(" AND p.id = ").bind_i(id);
-    let property = q.query_as::<PropertyRow>().fetch_optional(&st.db).await?.ok_or(AppError::NotFound)?;
+    let property = q
+        .query_as::<PropertyRow>()
+        .fetch_optional(&st.db)
+        .await?
+        .ok_or(AppError::NotFound)?;
 
     let mut rq = Qb::new("");
     rq.args.push(crate::db::Val::S(time::today_str()));
@@ -352,10 +444,22 @@ pub struct RoomBody {
 fn validate_room(b: &RoomBody) -> AppResult<()> {
     let mut c = Check::new();
     c.require("number", &b.number, "Nomor kamar wajib diisi");
-    c.when(b.number.trim().chars().count() > 12, "number", "Nomor kamar maksimal 12 karakter");
-    c.when(b.monthly_rent <= 0, "monthly_rent", "Isi harga sewa per bulan");
+    c.when(
+        b.number.trim().chars().count() > 12,
+        "number",
+        "Nomor kamar maksimal 12 karakter",
+    );
+    c.when(
+        b.monthly_rent <= 0,
+        "monthly_rent",
+        "Isi harga sewa per bulan",
+    );
     if let Some(s) = &b.status {
-        c.when(!["available", "maintenance"].contains(&s.as_str()), "status", "Status hanya Tersedia atau Perbaikan");
+        c.when(
+            !["available", "maintenance"].contains(&s.as_str()),
+            "status",
+            "Status hanya Tersedia atau Perbaikan",
+        );
     }
     c.finish()
 }
@@ -411,11 +515,26 @@ pub async fn create_room(
     let id = match res {
         Ok(id) => id,
         Err(e) if crate::error::is_unique_violation(&e) => {
-            return Err(AppError::field("number", "Nomor kamar ini sudah dipakai di properti yang sama"))
+            return Err(AppError::field(
+                "number",
+                "Nomor kamar ini sudah dipakai di properti yang sama",
+            ))
         }
         Err(e) => return Err(e.into()),
     };
-    audit::log(&mut *tx, &user, "room.create", "room", id, format!("Menambah kamar {} ({}/bulan)", b.number.trim(), time::rupiah(b.monthly_rent))).await?;
+    audit::log(
+        &mut *tx,
+        &user,
+        "room.create",
+        "room",
+        id,
+        format!(
+            "Menambah kamar {} ({}/bulan)",
+            b.number.trim(),
+            time::rupiah(b.monthly_rent)
+        ),
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(json!({ "id": id })))
 }
@@ -459,20 +578,31 @@ pub async fn update_room(
     match res {
         Ok(_) => {}
         Err(e) if crate::error::is_unique_violation(&e) => {
-            return Err(AppError::field("number", "Nomor kamar ini sudah dipakai di properti yang sama"))
+            return Err(AppError::field(
+                "number",
+                "Nomor kamar ini sudah dipakai di properti yang sama",
+            ))
         }
         Err(e) => return Err(e.into()),
     }
     let mut detail = format!("Mengubah kamar {}", b.number.trim());
     if old_rent != b.monthly_rent {
-        detail.push_str(&format!(", sewa {} menjadi {}", time::rupiah(old_rent), time::rupiah(b.monthly_rent)));
+        detail.push_str(&format!(
+            ", sewa {} menjadi {}",
+            time::rupiah(old_rent),
+            time::rupiah(b.monthly_rent)
+        ));
     }
     audit::log(&mut *tx, &user, "room.update", "room", id, detail).await?;
     tx.commit().await?;
     Ok(Json(json!({ "id": id })))
 }
 
-pub async fn archive_room(State(st): State<AppState>, user: CurrentUser, Path(id): Path<i64>) -> AppResult<Json<super::Ok>> {
+pub async fn archive_room(
+    State(st): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<super::Ok>> {
     user.owner()?;
     let status: Option<String> = sqlx::query_scalar(
         "SELECT r.status FROM rooms r JOIN properties p ON p.id = r.property_id WHERE r.id = $1 AND p.organization_id = $2 AND r.archived_at IS NULL",
@@ -483,12 +613,28 @@ pub async fn archive_room(State(st): State<AppState>, user: CurrentUser, Path(id
     .await?;
     match status.as_deref() {
         None => return Err(AppError::NotFound),
-        Some("occupied") => return Err(AppError::conflict("Kamar masih terisi. Selesaikan sewa penyewa terlebih dahulu")),
+        Some("occupied") => {
+            return Err(AppError::conflict(
+                "Kamar masih terisi. Selesaikan sewa penyewa terlebih dahulu",
+            ))
+        }
         _ => {}
     }
     let mut tx = st.db.begin().await?;
-    sqlx::query("UPDATE rooms SET archived_at = $1 WHERE id = $2").bind(time::now_str()).bind(id).execute(&mut *tx).await?;
-    audit::log(&mut *tx, &user, "room.archive", "room", id, "Mengarsipkan kamar").await?;
+    sqlx::query("UPDATE rooms SET archived_at = $1 WHERE id = $2")
+        .bind(time::now_str())
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    audit::log(
+        &mut *tx,
+        &user,
+        "room.archive",
+        "room",
+        id,
+        "Mengarsipkan kamar",
+    )
+    .await?;
     tx.commit().await?;
     Ok(ok())
 }

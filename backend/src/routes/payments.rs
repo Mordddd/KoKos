@@ -88,10 +88,12 @@ pub async fn list(
     }
     if let Some(term) = p.q() {
         let l = like(term);
-        w.push(" AND (LOWER(p.receipt_number) LIKE ").bind_s(l.clone());
+        w.push(" AND (LOWER(p.receipt_number) LIKE ")
+            .bind_s(l.clone());
         w.push(" OR LOWER(i.number) LIKE ").bind_s(l.clone());
         w.push(" OR LOWER(i.tenant_name) LIKE ").bind_s(l.clone());
-        w.push(" OR LOWER(COALESCE(p.reference, '')) LIKE ").bind_s(l);
+        w.push(" OR LOWER(COALESCE(p.reference, '')) LIKE ")
+            .bind_s(l);
         w.push(")");
     }
 
@@ -117,7 +119,10 @@ pub async fn list(
         "p.paid_at",
     );
     let mut q = Qb {
-        sql: format!("{PAYMENT_SELECT}{} ORDER BY {order}, p.id DESC LIMIT ", w.sql),
+        sql: format!(
+            "{PAYMENT_SELECT}{} ORDER BY {order}, p.id DESC LIMIT ",
+            w.sql
+        ),
         args: w.args,
     };
     q.bind_i(p.per_page());
@@ -159,11 +164,12 @@ pub async fn detail(
     .bind(payment.invoice_id)
     .fetch_all(&st.db)
     .await?;
-    let org: (String, Option<String>, Option<String>, Option<String>) =
-        sqlx::query_as("SELECT name, phone, address, payment_info FROM organizations WHERE id = $1")
-            .bind(user.org_id)
-            .fetch_one(&st.db)
-            .await?;
+    let org: (String, Option<String>, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT name, phone, address, payment_info FROM organizations WHERE id = $1",
+    )
+    .bind(user.org_id)
+    .fetch_one(&st.db)
+    .await?;
 
     let proofs: Vec<(i64, String, String, i64, String, String)> = sqlx::query_as(
         "SELECT id, original_name, mime, size_bytes, status, created_at \
@@ -206,7 +212,11 @@ pub async fn record(
     let mut c = Check::new();
     let paid_date = time::parse_date(&b.paid_at);
     c.when(paid_date.is_none(), "paid_at", "Pilih tanggal pembayaran");
-    c.when(!METHODS.contains(&b.method.as_str()), "method", "Pilih metode pembayaran");
+    c.when(
+        !METHODS.contains(&b.method.as_str()),
+        "method",
+        "Pilih metode pembayaran",
+    );
     c.when(b.amount <= 0, "amount", "Nominal harus lebih dari Rp0");
     c.finish()?;
 
@@ -219,7 +229,8 @@ pub async fn record(
 
     let eff_total_sql = billing::effective_total_sql("i", is_prod);
     let paid_sql = billing::paid_sum_sql("i", is_prod);
-    let inv: Option<(i64, String, i64, String, String, String, i64, i64)> =
+    type RecordInvoiceRow = (i64, String, i64, String, String, String, i64, i64);
+    let inv: Option<RecordInvoiceRow> =
         sqlx::query_as(&format!(
             "SELECT i.id, i.number, i.tenant_id, i.tenant_name, i.period, i.status, {eff_total_sql}, {paid_sql} \
              FROM invoices i WHERE i.id = $1 AND i.organization_id = $2"
@@ -281,12 +292,18 @@ pub async fn record(
         .await?
         .rows_affected();
         if updated == 0 {
-            return Err(AppError::bad("Bukti pembayaran tidak ditemukan atau sudah diproses"));
+            return Err(AppError::bad(
+                "Bukti pembayaran tidak ditemukan atau sudah diproses",
+            ));
         }
     }
 
     let new_paid = already_paid + b.amount;
-    let state_word = if new_paid >= total { "lunas" } else { "sebagian" };
+    let state_word = if new_paid >= total {
+        "lunas"
+    } else {
+        "sebagian"
+    };
     audit::log(
         &mut *tx,
         &user,
@@ -309,11 +326,17 @@ pub async fn record(
         "payment.record",
         "payment",
         payment_id,
-        format!("Pembayaran {} untuk tagihan {}", time::rupiah(b.amount), inv_number),
+        format!(
+            "Pembayaran {} untuk tagihan {}",
+            time::rupiah(b.amount),
+            inv_number
+        ),
     )
     .await?;
 
-    let period_lbl = Period::parse(&period_s).map(|x| x.label()).unwrap_or(period_s);
+    let period_lbl = Period::parse(&period_s)
+        .map(|x| x.label())
+        .unwrap_or(period_s);
     audit::notify_tenant(
         &mut *tx,
         user.org_id,
@@ -349,7 +372,10 @@ pub async fn void(
 ) -> AppResult<Json<super::Ok>> {
     user.owner()?;
     if b.reason.trim().is_empty() {
-        return Err(AppError::field("reason", "Tuliskan alasan pembatalan pembayaran"));
+        return Err(AppError::field(
+            "reason",
+            "Tuliskan alasan pembatalan pembayaran",
+        ));
     }
     let is_sqlite = st.cfg.is_sqlite();
     let mut tx = db::begin_write_tx(&st.db, is_sqlite).await?;
@@ -362,7 +388,9 @@ pub async fn void(
     .await?;
     let (invoice_id, receipt_number, amount, voided_at, is_test) = row.ok_or(AppError::NotFound)?;
     if voided_at.is_some() {
-        return Err(AppError::conflict("Pembayaran ini sudah dibatalkan sebelumnya"));
+        return Err(AppError::conflict(
+            "Pembayaran ini sudah dibatalkan sebelumnya",
+        ));
     }
 
     db::lock_invoice(&mut tx, is_sqlite, invoice_id).await?;
@@ -392,13 +420,12 @@ pub async fn void(
     let mut cur_id = invoice_id;
     let mut dest_id: Option<i64> = None;
     for _ in 0..24 {
-        let next: Option<i64> = sqlx::query_scalar(
-            "SELECT carried_to_id FROM invoices WHERE id = $1",
-        )
-        .bind(cur_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .flatten();
+        let next: Option<i64> =
+            sqlx::query_scalar("SELECT carried_to_id FROM invoices WHERE id = $1")
+                .bind(cur_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .flatten();
         match next {
             Some(nid) => {
                 dest_id = Some(nid);
@@ -469,7 +496,15 @@ pub async fn void(
         b.reason.trim()
     );
     audit::log(&mut *tx, &user, "payment.void", "payment", id, &detail).await?;
-    audit::log(&mut *tx, &user, "payment.void", "invoice", invoice_id, &detail).await?;
+    audit::log(
+        &mut *tx,
+        &user,
+        "payment.void",
+        "invoice",
+        invoice_id,
+        &detail,
+    )
+    .await?;
     tx.commit().await?;
     Ok(ok())
 }
@@ -518,10 +553,16 @@ pub async fn proofs(
          WHERE i.organization_id = "
     ));
     q.bind_i(user.org_id);
-    if let Some(s) = p.status.as_deref().filter(|s| ["pending", "accepted", "rejected"].contains(s)) {
+    if let Some(s) = p
+        .status
+        .as_deref()
+        .filter(|s| ["pending", "accepted", "rejected"].contains(s))
+    {
         q.push(" AND pr.status = ").bind_s(s);
     }
-    q.push(" ORDER BY CASE WHEN pr.status = 'pending' THEN 0 ELSE 1 END, pr.created_at DESC LIMIT 100");
+    q.push(
+        " ORDER BY CASE WHEN pr.status = 'pending' THEN 0 ELSE 1 END, pr.created_at DESC LIMIT 100",
+    );
     Ok(Json(q.query_as::<ProofListRow>().fetch_all(&st.db).await?))
 }
 
@@ -533,7 +574,11 @@ fn sanitize_proof_upload(raw: &[u8]) -> Result<(Vec<u8>, &'static str, &'static 
         return Ok((raw.to_vec(), "application/pdf", "pdf"));
     }
 
-    let (format, mime, ext) = if raw.len() >= 3 && raw[0] == 0xFF && raw[1] == 0xD8 && raw[2] == 0xFF {
+    let (format, mime, ext) = if raw.len() >= 3
+        && raw[0] == 0xFF
+        && raw[1] == 0xD8
+        && raw[2] == 0xFF
+    {
         (image::ImageFormat::Jpeg, "image/jpeg", "jpg")
     } else if raw.len() >= 8 && &raw[0..8] == b"\x89PNG\r\n\x1a\n" {
         (image::ImageFormat::Png, "image/png", "png")
@@ -551,7 +596,12 @@ fn sanitize_proof_upload(raw: &[u8]) -> Result<(Vec<u8>, &'static str, &'static 
     let (w, h) = reader
         .into_dimensions()
         .map_err(|_| AppError::field("file", "Berkas gambar rusak atau tidak dapat dibaca"))?;
-    if w == 0 || h == 0 || w > MAX_IMAGE_DIM || h > MAX_IMAGE_DIM || (w as u64) * (h as u64) > MAX_IMAGE_PIXELS {
+    if w == 0
+        || h == 0
+        || w > MAX_IMAGE_DIM
+        || h > MAX_IMAGE_DIM
+        || (w as u64) * (h as u64) > MAX_IMAGE_PIXELS
+    {
         return Err(AppError::field(
             "file",
             "Dimensi gambar melebihi batas maksimal 4096×4096 piksel (16 MP)",
@@ -583,19 +633,28 @@ pub async fn upload_proof(
     Path(invoice_id): Path<i64>,
     mut mp: Multipart,
 ) -> AppResult<Json<Value>> {
-    if !st.upload_limiter.check_and_hit(&format!("upload-user-{}", user.id)) {
+    if !st
+        .upload_limiter
+        .check_and_hit(&format!("upload-user-{}", user.id))
+    {
         return Err(AppError::TooManyRequests);
     }
     let inv = load_invoice(&st, &user, invoice_id).await?;
     if inv.status != "issued" {
-        return Err(AppError::conflict("Bukti pembayaran hanya bisa diunggah untuk tagihan aktif"));
+        return Err(AppError::conflict(
+            "Bukti pembayaran hanya bisa diunggah untuk tagihan aktif",
+        ));
     }
 
     let mut file_bytes: Option<Vec<u8>> = None;
     let mut original_name = String::new();
     let mut claimed_amount: Option<i64> = None;
 
-    while let Some(field) = mp.next_field().await.map_err(|_| AppError::bad("Gagal membaca berkas"))? {
+    while let Some(field) = mp
+        .next_field()
+        .await
+        .map_err(|_| AppError::bad("Gagal membaca berkas"))?
+    {
         let name = field.name().unwrap_or("").to_string();
         if name == "claimed_amount" {
             let txt = field.text().await.unwrap_or_default();
@@ -605,7 +664,10 @@ pub async fn upload_proof(
             }
         } else if name == "file" {
             original_name = field.file_name().unwrap_or("bukti").to_string();
-            let data = field.bytes().await.map_err(|_| AppError::bad("Berkas terlalu besar atau rusak"))?;
+            let data = field
+                .bytes()
+                .await
+                .map_err(|_| AppError::bad("Berkas terlalu besar atau rusak"))?;
             if data.len() > st.cfg.max_upload_bytes {
                 return Err(AppError::bad("Ukuran berkas melebihi batas maksimal 5 MB"));
             }
@@ -616,24 +678,32 @@ pub async fn upload_proof(
         }
     }
 
-    let raw_bytes = file_bytes.ok_or_else(|| AppError::field("file", "Pilih berkas bukti pembayaran"))?;
-    let (sanitized_bytes, mime, ext) = tokio::task::spawn_blocking(move || sanitize_proof_upload(&raw_bytes))
-        .await
-        .map_err(AppError::internal)??;
+    let raw_bytes =
+        file_bytes.ok_or_else(|| AppError::field("file", "Pilih berkas bukti pembayaran"))?;
+    let (sanitized_bytes, mime, ext) =
+        tokio::task::spawn_blocking(move || sanitize_proof_upload(&raw_bytes))
+            .await
+            .map_err(AppError::internal)??;
 
     let mut rnd = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut rnd);
     let stored_name = format!("{}.{ext}", hex::encode(rnd));
     std::fs::create_dir_all(&st.cfg.upload_dir).map_err(AppError::internal)?;
     let full_path = st.cfg.upload_dir.join(&stored_name);
-    tokio::fs::write(&full_path, &sanitized_bytes).await.map_err(AppError::internal)?;
+    tokio::fs::write(&full_path, &sanitized_bytes)
+        .await
+        .map_err(AppError::internal)?;
 
     let clean_name: String = original_name
         .chars()
         .filter(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ' '))
         .take(120)
         .collect();
-    let clean_name = if clean_name.trim().is_empty() { format!("bukti.{ext}") } else { clean_name };
+    let clean_name = if clean_name.trim().is_empty() {
+        format!("bukti.{ext}")
+    } else {
+        clean_name
+    };
 
     let db_res: AppResult<i64> = async {
         let mut tx = db::begin_write_tx(&st.db, st.cfg.is_sqlite()).await?;
@@ -671,7 +741,10 @@ pub async fn upload_proof(
                 user.org_id,
                 "proof.uploaded",
                 "Bukti bayar baru masuk",
-                &format!("{} mengunggah bukti untuk {} ({})", inv.tenant_name, inv.number, inv.room_number),
+                &format!(
+                    "{} mengunggah bukti untuk {} ({})",
+                    inv.tenant_name, inv.number, inv.room_number
+                ),
                 "/pembayaran?tab=proofs",
             )
             .await?;
@@ -690,7 +763,9 @@ pub async fn upload_proof(
         }
     };
 
-    Ok(Json(json!({ "id": proof_id, "original_name": clean_name, "mime": mime })))
+    Ok(Json(
+        json!({ "id": proof_id, "original_name": clean_name, "mime": mime }),
+    ))
 }
 
 pub async fn proof_file(
@@ -719,7 +794,9 @@ pub async fn proof_file(
         return Err(AppError::NotFound);
     }
     let path = st.cfg.upload_dir.join(&file_name);
-    let data = tokio::fs::read(&path).await.map_err(|_| AppError::NotFound)?;
+    let data = tokio::fs::read(&path)
+        .await
+        .map_err(|_| AppError::NotFound)?;
 
     let safe_disp = original_name.replace('"', "");
     let disp = if mime == "application/pdf" {
@@ -733,7 +810,10 @@ pub async fn proof_file(
             (header::CONTENT_TYPE, mime),
             (header::CONTENT_DISPOSITION, disp),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-            (header::CONTENT_SECURITY_POLICY, "default-src 'none'; sandbox".to_string()),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; sandbox".to_string(),
+            ),
         ],
         Body::from(data),
     )
@@ -753,7 +833,10 @@ pub async fn reject_proof(
 ) -> AppResult<Json<super::Ok>> {
     user.staff()?;
     if b.review_note.trim().is_empty() {
-        return Err(AppError::field("review_note", "Tuliskan alasan penolakan bukti"));
+        return Err(AppError::field(
+            "review_note",
+            "Tuliskan alasan penolakan bukti",
+        ));
     }
     let mut tx = st.db.begin().await?;
     let row: Option<(i64, i64, String, String)> = sqlx::query_as(
@@ -781,7 +864,10 @@ pub async fn reject_proof(
         "proof.reject",
         "invoice",
         invoice_id,
-        format!("Menolak bukti pembayaran untuk {inv_number}: {}", b.review_note.trim()),
+        format!(
+            "Menolak bukti pembayaran untuk {inv_number}: {}",
+            b.review_note.trim()
+        ),
     )
     .await?;
     audit::notify_tenant(

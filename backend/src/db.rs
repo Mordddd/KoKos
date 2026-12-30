@@ -28,7 +28,10 @@ pub fn is_transient_db_error(e: &sqlx::Error) -> bool {
 /// - On SQLite, starts with `BEGIN IMMEDIATE` and retries briefly on `SQLITE_BUSY`
 ///   so concurrent writers serialize at the database level instead of failing midway.
 /// - On PostgreSQL, opens a standard transaction; pair with [`lock_invoice`] (`FOR UPDATE`).
-pub async fn begin_write_tx(pool: &Db, is_sqlite: bool) -> Result<Transaction<'_, Any>, sqlx::Error> {
+pub async fn begin_write_tx(
+    pool: &Db,
+    is_sqlite: bool,
+) -> Result<Transaction<'_, Any>, sqlx::Error> {
     if !is_sqlite {
         return pool.begin().await;
     }
@@ -72,7 +75,9 @@ pub async fn connect(cfg: &Config) -> anyhow_lite::Result<Db> {
     let mut url = cfg.database_url.clone();
     if sqlite {
         // Make sure the folder for the database file exists and the file can be created.
-        let path = url.trim_start_matches("sqlite://").trim_start_matches("sqlite:");
+        let path = url
+            .trim_start_matches("sqlite://")
+            .trim_start_matches("sqlite:");
         let path = path.split('?').next().unwrap_or(path);
         if path != ":memory:" {
             if let Some(parent) = std::path::Path::new(path).parent() {
@@ -82,12 +87,22 @@ pub async fn connect(cfg: &Config) -> anyhow_lite::Result<Db> {
             }
         }
         if !url.contains("mode=") {
-            url.push_str(if url.contains('?') { "&mode=rwc" } else { "?mode=rwc" });
+            url.push_str(if url.contains('?') {
+                "&mode=rwc"
+            } else {
+                "?mode=rwc"
+            });
         }
     }
     let is_mem = url.contains(":memory:");
     let pool = AnyPoolOptions::new()
-        .max_connections(if is_mem { 1 } else if sqlite { 8 } else { 16 })
+        .max_connections(if is_mem {
+            1
+        } else if sqlite {
+            8
+        } else {
+            16
+        })
         .after_connect(move |conn, _| {
             Box::pin(async move {
                 if sqlite {
@@ -131,7 +146,10 @@ pub struct Qb {
 
 impl Qb {
     pub fn new(sql: &str) -> Self {
-        Self { sql: sql.to_string(), args: Vec::new() }
+        Self {
+            sql: sql.to_string(),
+            args: Vec::new(),
+        }
     }
     pub fn push(&mut self, sql: &str) -> &mut Self {
         self.sql.push_str(sql);
@@ -199,7 +217,11 @@ impl Qb {
 
 /// Escapes a user search term for LIKE and wraps it in wildcards.
 pub fn like(term: &str) -> String {
-    let t = term.trim().to_lowercase().replace('\\', "").replace('%', "").replace('_', " ");
+    let t = term
+        .trim()
+        .to_lowercase()
+        .replace(['\\', '%'], "")
+        .replace('_', " ");
     format!("%{t}%")
 }
 

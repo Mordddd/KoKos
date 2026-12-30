@@ -132,9 +132,7 @@ impl PaymentConfig {
             }
             "midtrans" => {
                 if self.server_key.as_deref().unwrap_or("").trim().is_empty() {
-                    return Err(
-                        "PAYMENT_SERVER_KEY wajib diisi untuk provider midtrans".into(),
-                    );
+                    return Err("PAYMENT_SERVER_KEY wajib diisi untuk provider midtrans".into());
                 }
                 if self
                     .signature_secret_key
@@ -172,7 +170,9 @@ impl PaymentConfig {
     pub fn is_configured(&self) -> bool {
         match self.provider.as_str() {
             "midtrans" => {
-                self.server_key.as_deref().is_some_and(|s| !s.trim().is_empty())
+                self.server_key
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
                     && self
                         .signature_secret_key
                         .as_deref()

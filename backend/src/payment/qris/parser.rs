@@ -53,21 +53,37 @@ pub fn parse_qris(payload: &str) -> Result<QrisData, QrisError> {
         .collect();
 
     Ok(QrisData {
-        version: find_tag(&raw, "00").map(|t| t.value.clone()).unwrap_or_default(),
+        version: find_tag(&raw, "00")
+            .map(|t| t.value.clone())
+            .unwrap_or_default(),
         method,
         merchant_account_info,
-        merchant_category_code: find_tag(&raw, "52").map(|t| t.value.clone()).unwrap_or_default(),
-        currency: find_tag(&raw, "53").map(|t| t.value.clone()).unwrap_or_default(),
+        merchant_category_code: find_tag(&raw, "52")
+            .map(|t| t.value.clone())
+            .unwrap_or_default(),
+        currency: find_tag(&raw, "53")
+            .map(|t| t.value.clone())
+            .unwrap_or_default(),
         amount: find_tag(&raw, "54").map(|t| t.value.clone()),
         tip_indicator,
         tip_fixed: find_tag(&raw, "56").map(|t| t.value.clone()),
         tip_percentage: find_tag(&raw, "57").map(|t| t.value.clone()),
-        country_code: find_tag(&raw, "58").map(|t| t.value.clone()).unwrap_or_default(),
-        merchant_name: find_tag(&raw, "59").map(|t| t.value.clone()).unwrap_or_default(),
-        merchant_city: find_tag(&raw, "60").map(|t| t.value.clone()).unwrap_or_default(),
-        postal_code: find_tag(&raw, "61").map(|t| t.value.clone()).unwrap_or_default(),
+        country_code: find_tag(&raw, "58")
+            .map(|t| t.value.clone())
+            .unwrap_or_default(),
+        merchant_name: find_tag(&raw, "59")
+            .map(|t| t.value.clone())
+            .unwrap_or_default(),
+        merchant_city: find_tag(&raw, "60")
+            .map(|t| t.value.clone())
+            .unwrap_or_default(),
+        postal_code: find_tag(&raw, "61")
+            .map(|t| t.value.clone())
+            .unwrap_or_default(),
         additional_data: find_tag(&raw, "62").and_then(|t| t.children.clone()),
-        crc: find_tag(&raw, "63").map(|t| t.value.clone()).unwrap_or_default(),
+        crc: find_tag(&raw, "63")
+            .map(|t| t.value.clone())
+            .unwrap_or_default(),
         raw,
     })
 }

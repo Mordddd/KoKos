@@ -72,7 +72,13 @@ async fn send(
         .get(header::SET_COOKIE)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.split(';').next().unwrap_or(s).to_string());
-    let raw = resp.into_body().collect().await.unwrap().to_bytes().to_vec();
+    let raw = resp
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec();
     let json_val = serde_json::from_slice(&raw).unwrap_or(Value::Null);
     (status, set_cookie, json_val, raw)
 }
@@ -118,22 +124,22 @@ async fn end_to_end_flows_rbac_and_isolation() {
     let sari = login(&app, "sari@penyewa.id", "kosan1234").await;
 
     // 4. Dashboard returns seeded data
-    let (st, _, dash, _) = send(&app, Method::GET, "/api/dashboard", Some(&owner), None, false).await;
+    let (st, _, dash, _) = send(
+        &app,
+        Method::GET,
+        "/api/dashboard",
+        Some(&owner),
+        None,
+        false,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(dash["metrics"]["rooms_total"].as_i64(), Some(14));
     assert_eq!(dash["metrics"]["rooms_occupied"].as_i64(), Some(10));
     assert!(dash["monthly_series"].as_array().unwrap().len() == 6);
 
     // 5. RBAC: staff cannot modify settings or users; tenant cannot access owner routes
-    let (st, _, _, _) = send(
-        &app,
-        Method::GET,
-        "/api/users",
-        Some(&staff),
-        None,
-        false,
-    )
-    .await;
+    let (st, _, _, _) = send(&app, Method::GET, "/api/users", Some(&staff), None, false).await;
     assert_eq!(st, StatusCode::FORBIDDEN);
     let (st, _, _, _) = send(
         &app,
@@ -147,9 +153,11 @@ async fn end_to_end_flows_rbac_and_isolation() {
     assert_eq!(st, StatusCode::FORBIDDEN);
 
     // 6. Strict tenant data isolation
-    let (st, _, budi_portal, _) = send(&app, Method::GET, "/api/portal", Some(&budi), None, false).await;
+    let (st, _, budi_portal, _) =
+        send(&app, Method::GET, "/api/portal", Some(&budi), None, false).await;
     assert_eq!(st, StatusCode::OK);
-    let (st, _, sari_portal, _) = send(&app, Method::GET, "/api/portal", Some(&sari), None, false).await;
+    let (st, _, sari_portal, _) =
+        send(&app, Method::GET, "/api/portal", Some(&sari), None, false).await;
     assert_eq!(st, StatusCode::OK);
 
     let budi_inv_id = budi_portal["current_invoices"][0]["id"].as_i64().unwrap();
@@ -159,28 +167,82 @@ async fn end_to_end_flows_rbac_and_isolation() {
 
     // Sari cannot read Budi's invoice, payment receipt, or proof file
     assert_eq!(
-        send(&app, Method::GET, &format!("/api/invoices/{budi_inv_id}"), Some(&sari), None, false).await.0,
+        send(
+            &app,
+            Method::GET,
+            &format!("/api/invoices/{budi_inv_id}"),
+            Some(&sari),
+            None,
+            false
+        )
+        .await
+        .0,
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        send(&app, Method::GET, &format!("/api/payments/{budi_pay_id}"), Some(&sari), None, false).await.0,
+        send(
+            &app,
+            Method::GET,
+            &format!("/api/payments/{budi_pay_id}"),
+            Some(&sari),
+            None,
+            false
+        )
+        .await
+        .0,
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        send(&app, Method::GET, &format!("/api/proofs/{budi_proof_id}/file"), Some(&sari), None, false).await.0,
+        send(
+            &app,
+            Method::GET,
+            &format!("/api/proofs/{budi_proof_id}/file"),
+            Some(&sari),
+            None,
+            false
+        )
+        .await
+        .0,
         StatusCode::NOT_FOUND
     );
     // Budi can read his own invoice, receipt, and proof file
     assert_eq!(
-        send(&app, Method::GET, &format!("/api/invoices/{budi_inv_id}"), Some(&budi), None, false).await.0,
+        send(
+            &app,
+            Method::GET,
+            &format!("/api/invoices/{budi_inv_id}"),
+            Some(&budi),
+            None,
+            false
+        )
+        .await
+        .0,
         StatusCode::OK
     );
     assert_eq!(
-        send(&app, Method::GET, &format!("/api/proofs/{budi_proof_id}/file"), Some(&budi), None, false).await.0,
+        send(
+            &app,
+            Method::GET,
+            &format!("/api/proofs/{budi_proof_id}/file"),
+            Some(&budi),
+            None,
+            false
+        )
+        .await
+        .0,
         StatusCode::OK
     );
     assert_eq!(
-        send(&app, Method::GET, &format!("/api/invoices/{sari_inv_id}"), Some(&sari), None, false).await.0,
+        send(
+            &app,
+            Method::GET,
+            &format!("/api/invoices/{sari_inv_id}"),
+            Some(&sari),
+            None,
+            false
+        )
+        .await
+        .0,
         StatusCode::OK
     );
 
@@ -349,7 +411,15 @@ async fn end_to_end_flows_rbac_and_isolation() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let (_, _, inv_after, _) = send(&app, Method::GET, &format!("/api/invoices/{inv_id}"), Some(&owner), None, false).await;
+    let (_, _, inv_after, _) = send(
+        &app,
+        Method::GET,
+        &format!("/api/invoices/{inv_id}"),
+        Some(&owner),
+        None,
+        false,
+    )
+    .await;
     assert_eq!(inv_after["invoice"]["total"].as_i64(), Some(1_280_000));
 
     // 11. Partial, overpayment rejection, full payment, and voiding
@@ -391,7 +461,15 @@ async fn end_to_end_flows_rbac_and_isolation() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(p2["remaining"].as_i64(), Some(0));
 
-    let (_, _, inv_paid, _) = send(&app, Method::GET, &format!("/api/invoices/{inv_id}"), Some(&owner), None, false).await;
+    let (_, _, inv_paid, _) = send(
+        &app,
+        Method::GET,
+        &format!("/api/invoices/{inv_id}"),
+        Some(&owner),
+        None,
+        false,
+    )
+    .await;
     assert_eq!(inv_paid["invoice"]["state"].as_str(), Some("paid"));
 
     // Owner voids p2 -> remaining returns to 780.000
@@ -406,7 +484,15 @@ async fn end_to_end_flows_rbac_and_isolation() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let (_, _, inv_reopen, _) = send(&app, Method::GET, &format!("/api/invoices/{inv_id}"), Some(&owner), None, false).await;
+    let (_, _, inv_reopen, _) = send(
+        &app,
+        Method::GET,
+        &format!("/api/invoices/{inv_id}"),
+        Some(&owner),
+        None,
+        false,
+    )
+    .await;
     assert_eq!(inv_reopen["invoice"]["paid"].as_i64(), Some(500_000));
 
     // 12. Expenses, reminders, reports, and CSV export
@@ -427,15 +513,39 @@ async fn end_to_end_flows_rbac_and_isolation() {
     .await;
     assert_eq!(st, StatusCode::OK);
 
-    let (st, _, rem, _) = send(&app, Method::GET, "/api/reminders", Some(&staff), None, false).await;
+    let (st, _, rem, _) = send(
+        &app,
+        Method::GET,
+        "/api/reminders",
+        Some(&staff),
+        None,
+        false,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert!(!rem["items"].as_array().unwrap().is_empty());
 
-    let (st, _, rep, _) = send(&app, Method::GET, "/api/reports/summary", Some(&owner), None, false).await;
+    let (st, _, rep, _) = send(
+        &app,
+        Method::GET,
+        "/api/reports/summary",
+        Some(&owner),
+        None,
+        false,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert!(rep["income_period"].as_i64().unwrap() > 0);
 
-    let (st, _, _, csv_bytes) = send(&app, Method::GET, "/api/reports/export/invoices", Some(&owner), None, false).await;
+    let (st, _, _, csv_bytes) = send(
+        &app,
+        Method::GET,
+        "/api/reports/export/invoices",
+        Some(&owner),
+        None,
+        false,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     let csv = String::from_utf8(csv_bytes).unwrap();
     assert!(csv.contains("Nomor,Periode,Penyewa"));

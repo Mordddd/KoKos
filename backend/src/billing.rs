@@ -147,7 +147,8 @@ fn usage_line(
 }
 
 pub fn compute(input: &BillingInput) -> Result<BillingResult, BillingError> {
-    if input.rent < 0 || input.internet_fee < 0 || input.discount < 0 || input.previous_balance < 0 {
+    if input.rent < 0 || input.internet_fee < 0 || input.discount < 0 || input.previous_balance < 0
+    {
         return Err(BillingError::NegativeAmount);
     }
     let mut items = vec![LineItem {
@@ -227,7 +228,9 @@ pub fn compute(input: &BillingInput) -> Result<BillingResult, BillingError> {
         });
     }
 
-    let gross = subtotal.checked_add(input.previous_balance).ok_or(BillingError::Overflow)?;
+    let gross = subtotal
+        .checked_add(input.previous_balance)
+        .ok_or(BillingError::Overflow)?;
     if input.discount > gross {
         return Err(BillingError::DiscountTooLarge);
     }
@@ -241,7 +244,13 @@ pub fn compute(input: &BillingInput) -> Result<BillingResult, BillingError> {
 }
 
 /// The status a person sees, derived from the stored status, payments and the due date.
-pub fn display_status(stored: &str, total: i64, paid: i64, due_date: &str, today: &str) -> &'static str {
+pub fn display_status(
+    stored: &str,
+    total: i64,
+    paid: i64,
+    due_date: &str,
+    today: &str,
+) -> &'static str {
     match stored {
         "cancelled" => "cancelled",
         "carried" => "carried",
@@ -303,7 +312,11 @@ pub fn env_filter(alias: &str, is_production: bool) -> &'static str {
 
 /// SQL subquery expression for active paid sum of an invoice (scoped by environment).
 pub fn paid_sum_sql(inv_alias: &str, is_production: bool) -> String {
-    let f = if is_production { " AND pp.is_test = 0" } else { "" };
+    let f = if is_production {
+        " AND pp.is_test = 0"
+    } else {
+        ""
+    };
     format!(
         "COALESCE((SELECT CAST(SUM(pp.amount) AS BIGINT) FROM payments pp \
          WHERE pp.invoice_id = {inv_alias}.id AND pp.voided_at IS NULL{f}), 0)"
@@ -313,7 +326,11 @@ pub fn paid_sum_sql(inv_alias: &str, is_production: bool) -> String {
 /// SQL expression for effective invoice obligation including audited adjustments
 /// (carry-forward void corrections, refund reopenings, write-offs).
 pub fn effective_total_sql(inv_alias: &str, is_production: bool) -> String {
-    let f = if is_production { " AND adj.is_test = 0" } else { "" };
+    let f = if is_production {
+        " AND adj.is_test = 0"
+    } else {
+        ""
+    };
     format!(
         "({inv_alias}.total + COALESCE((SELECT CAST(SUM(adj.amount) AS BIGINT) \
          FROM invoice_adjustments adj WHERE adj.invoice_id = {inv_alias}.id{f}), 0))"
@@ -351,7 +368,10 @@ mod tests {
             rent: 1_200_000,
             electricity_mode: ChargeMode::Metered,
             electricity_rate: 1_500,
-            electricity_meter: Some(Meter { previous: 1_200, current: 1_310 }),
+            electricity_meter: Some(Meter {
+                previous: 1_200,
+                current: 1_310,
+            }),
             water_mode: ChargeMode::Fixed,
             water_rate: 50_000,
             water_meter: None,
@@ -387,7 +407,10 @@ mod tests {
     #[test]
     fn discount_extras_and_previous_balance() {
         let mut i = base();
-        i.extras = vec![Extra { description: "Laundry".into(), amount: 75_000 }];
+        i.extras = vec![Extra {
+            description: "Laundry".into(),
+            amount: 75_000,
+        }];
         i.discount = 15_000;
         i.previous_balance = 200_000;
         let r = compute(&i).unwrap();
@@ -399,8 +422,14 @@ mod tests {
     #[test]
     fn rejects_backwards_meter() {
         let mut i = base();
-        i.electricity_meter = Some(Meter { previous: 500, current: 499 });
-        assert_eq!(compute(&i), Err(BillingError::MeterWentBackwards("listrik")));
+        i.electricity_meter = Some(Meter {
+            previous: 500,
+            current: 499,
+        });
+        assert_eq!(
+            compute(&i),
+            Err(BillingError::MeterWentBackwards("listrik"))
+        );
     }
 
     #[test]
@@ -420,7 +449,10 @@ mod tests {
     #[test]
     fn zero_usage_is_valid() {
         let mut i = base();
-        i.electricity_meter = Some(Meter { previous: 800, current: 800 });
+        i.electricity_meter = Some(Meter {
+            previous: 800,
+            current: 800,
+        });
         let r = compute(&i).unwrap();
         assert_eq!(r.items[1].amount, 0);
     }
@@ -429,11 +461,20 @@ mod tests {
     fn statuses() {
         let t = "2027-01-15";
         assert_eq!(display_status("issued", 100, 100, "2027-01-10", t), "paid");
-        assert_eq!(display_status("issued", 100, 40, "2027-01-20", t), "partial");
-        assert_eq!(display_status("issued", 100, 40, "2027-01-10", t), "overdue");
+        assert_eq!(
+            display_status("issued", 100, 40, "2027-01-20", t),
+            "partial"
+        );
+        assert_eq!(
+            display_status("issued", 100, 40, "2027-01-10", t),
+            "overdue"
+        );
         assert_eq!(display_status("issued", 100, 0, "2027-01-15", t), "unpaid");
         assert_eq!(display_status("draft", 100, 0, "2027-01-01", t), "draft");
-        assert_eq!(display_status("cancelled", 100, 0, "2027-01-01", t), "cancelled");
+        assert_eq!(
+            display_status("cancelled", 100, 0, "2027-01-01", t),
+            "cancelled"
+        );
     }
 
     #[test]

@@ -59,9 +59,21 @@ pub fn invoice_view(is_production: bool) -> String {
     )
 }
 
-const STATES: [&str; 7] = ["draft", "unpaid", "partial", "paid", "overdue", "cancelled", "carried"];
+const STATES: [&str; 7] = [
+    "draft",
+    "unpaid",
+    "partial",
+    "paid",
+    "overdue",
+    "cancelled",
+    "carried",
+];
 
-pub async fn list(State(st): State<AppState>, user: CurrentUser, Query(p): Query<ListParams>) -> AppResult<Json<Value>> {
+pub async fn list(
+    State(st): State<AppState>,
+    user: CurrentUser,
+    Query(p): Query<ListParams>,
+) -> AppResult<Json<Value>> {
     user.staff()?;
     let mut base = Qb::new("");
     base.args.push(Val::S(time::today_str()));
@@ -75,7 +87,8 @@ pub async fn list(State(st): State<AppState>, user: CurrentUser, Query(p): Query
     if let Some(term) = p.q() {
         let l = like(term);
         base.push(" AND (LOWER(v.number) LIKE ").bind_s(l.clone());
-        base.push(" OR LOWER(v.tenant_name) LIKE ").bind_s(l.clone());
+        base.push(" OR LOWER(v.tenant_name) LIKE ")
+            .bind_s(l.clone());
         base.push(" OR LOWER(v.room_number) LIKE ").bind_s(l);
         base.push(")");
     }
@@ -95,17 +108,23 @@ pub async fn list(State(st): State<AppState>, user: CurrentUser, Query(p): Query
     }
     counts.insert("all".into(), json!({ "count": all }));
 
-    let mut filtered = Qb { sql: base.sql.clone(), args: base.args.clone() };
+    let mut filtered = Qb {
+        sql: base.sql.clone(),
+        args: base.args.clone(),
+    };
     if let Some(s) = p.status.as_deref().filter(|s| STATES.contains(s)) {
         filtered.push(" AND v.state = ").bind_s(s);
     } else if p.status.as_deref() == Some("open") {
         filtered.push(" AND v.state IN ('unpaid', 'partial', 'overdue')");
     }
 
-    let total: i64 = Qb { sql: format!("SELECT COUNT(*) FROM ({view}) v {}", filtered.sql), args: filtered.args.clone() }
-        .query_scalar()
-        .fetch_one(&st.db)
-        .await?;
+    let total: i64 = Qb {
+        sql: format!("SELECT COUNT(*) FROM ({view}) v {}", filtered.sql),
+        args: filtered.args.clone(),
+    }
+    .query_scalar()
+    .fetch_one(&st.db)
+    .await?;
 
     let order = p.order(
         &[
@@ -118,11 +137,19 @@ pub async fn list(State(st): State<AppState>, user: CurrentUser, Query(p): Query
         ],
         "v.period",
     );
-    let mut q = Qb { sql: format!("SELECT v.* FROM ({view}) v {} ORDER BY {order}, v.id DESC LIMIT ", filtered.sql), args: filtered.args };
+    let mut q = Qb {
+        sql: format!(
+            "SELECT v.* FROM ({view}) v {} ORDER BY {order}, v.id DESC LIMIT ",
+            filtered.sql
+        ),
+        args: filtered.args,
+    };
     q.bind_i(p.per_page());
     q.push(" OFFSET ").bind_i(p.offset());
     let items = q.query_as::<InvoiceRow>().fetch_all(&st.db).await?;
-    Ok(Json(json!({ "items": items, "total": total, "page": p.page(), "per_page": p.per_page(), "counts": counts })))
+    Ok(Json(
+        json!({ "items": items, "total": total, "page": p.page(), "per_page": p.per_page(), "counts": counts }),
+    ))
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -169,10 +196,17 @@ pub struct ProofRow {
 pub async fn load_invoice(st: &AppState, user: &CurrentUser, id: i64) -> AppResult<InvoiceRow> {
     let mut q = Qb::new("");
     q.args.push(Val::S(time::today_str()));
-    q.sql = format!("SELECT v.* FROM ({}) v WHERE v.id = ", invoice_view(st.is_production()));
+    q.sql = format!(
+        "SELECT v.* FROM ({}) v WHERE v.id = ",
+        invoice_view(st.is_production())
+    );
     q.bind_i(id);
     q.push(" AND v.organization_id = ").bind_i(user.org_id);
-    let inv = q.query_as::<InvoiceRow>().fetch_optional(&st.db).await?.ok_or(AppError::NotFound)?;
+    let inv = q
+        .query_as::<InvoiceRow>()
+        .fetch_optional(&st.db)
+        .await?
+        .ok_or(AppError::NotFound)?;
     if !user.is_staff() {
         // Tenants only see their own issued invoices.
         let tid = user.tenant()?;
@@ -183,7 +217,11 @@ pub async fn load_invoice(st: &AppState, user: &CurrentUser, id: i64) -> AppResu
     Ok(inv)
 }
 
-pub async fn detail(State(st): State<AppState>, user: CurrentUser, Path(id): Path<i64>) -> AppResult<Json<Value>> {
+pub async fn detail(
+    State(st): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Value>> {
     let inv = load_invoice(&st, &user, id).await?;
     let items: Vec<ItemRow> = sqlx::query_as(
         "SELECT id, kind, description, quantity, unit_price, amount, meter_previous, meter_current FROM invoice_items \
@@ -211,16 +249,29 @@ pub async fn detail(State(st): State<AppState>, user: CurrentUser, Path(id): Pat
     .await?;
 
     let tenant: Option<(Option<String>, Option<String>)> =
-        sqlx::query_as("SELECT phone, email FROM tenants WHERE id = $1").bind(inv.tenant_id).fetch_optional(&st.db).await?;
-    let org: (String, Option<String>, Option<String>, Option<String>) =
-        sqlx::query_as("SELECT name, phone, address, payment_info FROM organizations WHERE id = $1")
-            .bind(user.org_id)
-            .fetch_one(&st.db)
+        sqlx::query_as("SELECT phone, email FROM tenants WHERE id = $1")
+            .bind(inv.tenant_id)
+            .fetch_optional(&st.db)
             .await?;
-    let carried_from: Vec<(i64, String, String)> =
-        sqlx::query_as("SELECT id, number, period FROM invoices WHERE carried_to_id = $1 ORDER BY period").bind(id).fetch_all(&st.db).await?;
+    let org: (String, Option<String>, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT name, phone, address, payment_info FROM organizations WHERE id = $1",
+    )
+    .bind(user.org_id)
+    .fetch_one(&st.db)
+    .await?;
+    let carried_from: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT id, number, period FROM invoices WHERE carried_to_id = $1 ORDER BY period",
+    )
+    .bind(id)
+    .fetch_all(&st.db)
+    .await?;
     let carried_to: Option<(i64, String)> = match inv.carried_to_id {
-        Some(cid) => sqlx::query_as("SELECT id, number FROM invoices WHERE id = $1").bind(cid).fetch_optional(&st.db).await?,
+        Some(cid) => {
+            sqlx::query_as("SELECT id, number FROM invoices WHERE id = $1")
+                .bind(cid)
+                .fetch_optional(&st.db)
+                .await?
+        }
         None => None,
     };
 
@@ -331,7 +382,8 @@ async fn plan(
          JOIN properties p ON p.id = r.property_id WHERE a.active = 1 AND t.archived_at IS NULL AND p.archived_at IS NULL AND p.organization_id = ",
     );
     q.bind_i(user.org_id);
-    q.push(" AND a.start_date <= ").bind_s(period.last_day().format("%Y-%m-%d").to_string());
+    q.push(" AND a.start_date <= ")
+        .bind_s(period.last_day().format("%Y-%m-%d").to_string());
     if let Some(pid) = b.property_id {
         q.push(" AND p.id = ").bind_i(pid);
     }
@@ -394,12 +446,26 @@ async fn plan(
             }
         };
         let electricity_meter = if em == ChargeMode::Metered {
-            meter("electricity").await.fetch_optional(&mut **tx).await?.map(|(p, c)| Meter { previous: p, current: c })
+            meter("electricity")
+                .await
+                .fetch_optional(&mut **tx)
+                .await?
+                .map(|(p, c)| Meter {
+                    previous: p,
+                    current: c,
+                })
         } else {
             None
         };
         let water_meter = if wm == ChargeMode::Metered {
-            meter("water").await.fetch_optional(&mut **tx).await?.map(|(p, c)| Meter { previous: p, current: c })
+            meter("water")
+                .await
+                .fetch_optional(&mut **tx)
+                .await?
+                .map(|(p, c)| Meter {
+                    previous: p,
+                    current: c,
+                })
         } else {
             None
         };
@@ -455,14 +521,22 @@ fn parse_generate(b: &GenerateBody) -> AppResult<Period> {
     Period::parse(&b.period).ok_or_else(|| AppError::field("period", "Pilih periode tagihan"))
 }
 
-pub async fn preview(State(st): State<AppState>, user: CurrentUser, Json(b): Json<GenerateBody>) -> AppResult<Json<Value>> {
+pub async fn preview(
+    State(st): State<AppState>,
+    user: CurrentUser,
+    Json(b): Json<GenerateBody>,
+) -> AppResult<Json<Value>> {
     user.staff()?;
     let period = parse_generate(&b)?;
     let mut tx = st.db.begin().await?;
     let lines = plan(&mut tx, &user, &b, period, st.is_production()).await?;
     tx.rollback().await?;
     let ready: Vec<&PlanLine> = lines.iter().filter(|l| l.ok).collect();
-    let total: i64 = ready.iter().filter_map(|l| l.result.as_ref()).map(|r| r.total).sum();
+    let total: i64 = ready
+        .iter()
+        .filter_map(|l| l.result.as_ref())
+        .map(|r| r.total)
+        .sum();
     Ok(Json(json!({
         "period": period.to_string(),
         "period_label": period.label(),
@@ -472,25 +546,41 @@ pub async fn preview(State(st): State<AppState>, user: CurrentUser, Json(b): Jso
     })))
 }
 
-async fn next_number(tx: &mut Transaction<'_, Any>, org_id: i64, prefix: &str, period: Period) -> AppResult<i64> {
+async fn next_number(
+    tx: &mut Transaction<'_, Any>,
+    org_id: i64,
+    prefix: &str,
+    period: Period,
+) -> AppResult<i64> {
     let stem = format!("{}-{}-", prefix, period.compact());
-    let numbers: Vec<String> = sqlx::query_scalar("SELECT number FROM invoices WHERE organization_id = $1 AND number LIKE $2")
-        .bind(org_id)
-        .bind(format!("{stem}%"))
-        .fetch_all(&mut **tx)
-        .await?;
-    let max = numbers.iter().filter_map(|n| n.strip_prefix(&stem)?.parse::<i64>().ok()).max().unwrap_or(0);
+    let numbers: Vec<String> = sqlx::query_scalar(
+        "SELECT number FROM invoices WHERE organization_id = $1 AND number LIKE $2",
+    )
+    .bind(org_id)
+    .bind(format!("{stem}%"))
+    .fetch_all(&mut **tx)
+    .await?;
+    let max = numbers
+        .iter()
+        .filter_map(|n| n.strip_prefix(&stem)?.parse::<i64>().ok())
+        .max()
+        .unwrap_or(0);
     Ok(max + 1)
 }
 
-pub async fn generate(State(st): State<AppState>, user: CurrentUser, Json(b): Json<GenerateBody>) -> AppResult<Json<Value>> {
+pub async fn generate(
+    State(st): State<AppState>,
+    user: CurrentUser,
+    Json(b): Json<GenerateBody>,
+) -> AppResult<Json<Value>> {
     user.staff()?;
     let period = parse_generate(&b)?;
     let mut tx = crate::db::begin_write_tx(&st.db, st.cfg.is_sqlite()).await?;
-    let prefix: String = sqlx::query_scalar("SELECT invoice_prefix FROM organizations WHERE id = $1")
-        .bind(user.org_id)
-        .fetch_one(&mut *tx)
-        .await?;
+    let prefix: String =
+        sqlx::query_scalar("SELECT invoice_prefix FROM organizations WHERE id = $1")
+            .bind(user.org_id)
+            .fetch_one(&mut *tx)
+            .await?;
     let lines = plan(&mut tx, &user, &b, period, st.is_production()).await?;
     let mut seq = next_number(&mut tx, user.org_id, &prefix, period).await?;
     let now = time::now_str();
@@ -535,7 +625,9 @@ pub async fn generate(State(st): State<AppState>, user: CurrentUser, Json(b): Js
         let id = match res {
             Ok(id) => id,
             Err(e) if crate::error::is_unique_violation(&e) => {
-                return Err(AppError::conflict("Tagihan sedang dibuat dari tempat lain. Muat ulang lalu coba lagi"));
+                return Err(AppError::conflict(
+                    "Tagihan sedang dibuat dari tempat lain. Muat ulang lalu coba lagi",
+                ));
             }
             Err(e) => return Err(e.into()),
         };
@@ -547,7 +639,15 @@ pub async fn generate(State(st): State<AppState>, user: CurrentUser, Json(b): Js
                 .bind(cid)
                 .execute(&mut *tx)
                 .await?;
-            audit::log(&mut *tx, &user, "invoice.carry", "invoice", *cid, format!("Sisa tagihan dipindahkan ke {number}")).await?;
+            audit::log(
+                &mut *tx,
+                &user,
+                "invoice.carry",
+                "invoice",
+                *cid,
+                format!("Sisa tagihan dipindahkan ke {number}"),
+            )
+            .await?;
         }
         audit::log(
             &mut *tx,
@@ -555,7 +655,17 @@ pub async fn generate(State(st): State<AppState>, user: CurrentUser, Json(b): Js
             "invoice.create",
             "invoice",
             id,
-            format!("Membuat tagihan {} untuk {} sebesar {}{}", number, line.tenant_name, time::rupiah(r.total), if b.issue { ", langsung diterbitkan" } else { " sebagai draf" }),
+            format!(
+                "Membuat tagihan {} untuk {} sebesar {}{}",
+                number,
+                line.tenant_name,
+                time::rupiah(r.total),
+                if b.issue {
+                    ", langsung diterbitkan"
+                } else {
+                    " sebagai draf"
+                }
+            ),
         )
         .await?;
         if b.issue {
@@ -565,7 +675,11 @@ pub async fn generate(State(st): State<AppState>, user: CurrentUser, Json(b): Js
                 line.tenant_id,
                 "invoice.issued",
                 &format!("Tagihan {} terbit", period.label()),
-                &format!("{} jatuh tempo {}", time::rupiah(r.total), time::date_label_str(&line.due_date)),
+                &format!(
+                    "{} jatuh tempo {}",
+                    time::rupiah(r.total),
+                    time::date_label_str(&line.due_date)
+                ),
                 &format!("/portal/tagihan/{id}"),
             )
             .await?;
@@ -576,7 +690,11 @@ pub async fn generate(State(st): State<AppState>, user: CurrentUser, Json(b): Js
     Ok(Json(json!({ "created": created, "skipped": skipped })))
 }
 
-async fn insert_items(tx: &mut Transaction<'_, Any>, invoice_id: i64, items: &[billing::LineItem]) -> AppResult<()> {
+async fn insert_items(
+    tx: &mut Transaction<'_, Any>,
+    invoice_id: i64,
+    items: &[billing::LineItem],
+) -> AppResult<()> {
     for (i, it) in items.iter().enumerate() {
         sqlx::query(
             "INSERT INTO invoice_items (invoice_id, kind, description, quantity, unit_price, amount, meter_previous, meter_current, sort_order) \
@@ -623,14 +741,28 @@ pub async fn update_draft(
     user.staff()?;
     let inv = load_invoice(&st, &user, id).await?;
     if inv.status != "draft" {
-        return Err(AppError::conflict("Hanya draf yang bisa diubah. Batalkan lalu buat ulang jika perlu"));
+        return Err(AppError::conflict(
+            "Hanya draf yang bisa diubah. Batalkan lalu buat ulang jika perlu",
+        ));
     }
     let mut c = Check::new();
-    c.when(time::parse_date(&b.due_date).is_none(), "due_date", "Pilih tanggal jatuh tempo");
+    c.when(
+        time::parse_date(&b.due_date).is_none(),
+        "due_date",
+        "Pilih tanggal jatuh tempo",
+    );
     c.when(b.discount < 0, "discount", "Diskon tidak boleh negatif");
     for (i, e) in b.extras.iter().enumerate() {
-        c.when(e.description.trim().is_empty(), &format!("extras.{i}.description"), "Isi keterangan biaya");
-        c.when(e.amount <= 0, &format!("extras.{i}.amount"), "Nominal harus lebih dari Rp0");
+        c.when(
+            e.description.trim().is_empty(),
+            &format!("extras.{i}.description"),
+            "Isi keterangan biaya",
+        );
+        c.when(
+            e.amount <= 0,
+            &format!("extras.{i}.amount"),
+            "Nominal harus lebih dari Rp0",
+        );
     }
     c.finish()?;
 
@@ -661,8 +793,19 @@ pub async fn update_draft(
             meter_current: i.meter_current,
         })
         .collect();
-    let extras: Vec<Extra> = b.extras.iter().map(|e| Extra { description: e.description.trim().into(), amount: e.amount }).collect();
-    let mut lines: Vec<billing::LineItem> = kept.iter().filter(|i| i.kind != "previous_balance").cloned().collect();
+    let extras: Vec<Extra> = b
+        .extras
+        .iter()
+        .map(|e| Extra {
+            description: e.description.trim().into(),
+            amount: e.amount,
+        })
+        .collect();
+    let mut lines: Vec<billing::LineItem> = kept
+        .iter()
+        .filter(|i| i.kind != "previous_balance")
+        .cloned()
+        .collect();
     lines.extend(extras.iter().map(|e| billing::LineItem {
         kind: "other",
         description: e.description.clone(),
@@ -673,14 +816,21 @@ pub async fn update_draft(
         meter_current: None,
     }));
     let subtotal: i64 = lines.iter().map(|l| l.amount).sum();
-    lines.extend(kept.iter().filter(|i| i.kind == "previous_balance").cloned());
+    lines.extend(
+        kept.iter()
+            .filter(|i| i.kind == "previous_balance")
+            .cloned(),
+    );
     let gross = subtotal + inv.previous_balance;
     if b.discount > gross {
         return Err(AppError::field("discount", "Diskon melebihi total tagihan"));
     }
     let total = gross - b.discount;
 
-    sqlx::query("DELETE FROM invoice_items WHERE invoice_id = $1").bind(id).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM invoice_items WHERE invoice_id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     insert_items(&mut tx, id, &lines).await?;
     sqlx::query("UPDATE invoices SET due_date = $1, notes = $2, discount = $3, subtotal = $4, total = $5, updated_at = $6 WHERE id = $7")
         .bind(b.due_date.trim())
@@ -698,14 +848,22 @@ pub async fn update_draft(
         "invoice.update",
         "invoice",
         id,
-        format!("Mengubah draf: total {} menjadi {}", time::rupiah(inv.total), time::rupiah(total)),
+        format!(
+            "Mengubah draf: total {} menjadi {}",
+            time::rupiah(inv.total),
+            time::rupiah(total)
+        ),
     )
     .await?;
     tx.commit().await?;
     Ok(Json(json!({ "id": id, "total": total })))
 }
 
-pub async fn issue(State(st): State<AppState>, user: CurrentUser, Path(id): Path<i64>) -> AppResult<Json<super::Ok>> {
+pub async fn issue(
+    State(st): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<super::Ok>> {
     user.staff()?;
     let inv = load_invoice(&st, &user, id).await?;
     if inv.status != "draft" {
@@ -718,15 +876,29 @@ pub async fn issue(State(st): State<AppState>, user: CurrentUser, Path(id): Path
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    audit::log(&mut *tx, &user, "invoice.issue", "invoice", id, format!("Menerbitkan tagihan {}", inv.number)).await?;
-    let p = Period::parse(&inv.period).map(|p| p.label()).unwrap_or(inv.period.clone());
+    audit::log(
+        &mut *tx,
+        &user,
+        "invoice.issue",
+        "invoice",
+        id,
+        format!("Menerbitkan tagihan {}", inv.number),
+    )
+    .await?;
+    let p = Period::parse(&inv.period)
+        .map(|p| p.label())
+        .unwrap_or(inv.period.clone());
     audit::notify_tenant(
         &mut *tx,
         user.org_id,
         inv.tenant_id,
         "invoice.issued",
         &format!("Tagihan {p} terbit"),
-        &format!("{} jatuh tempo {}", time::rupiah(inv.total), time::date_label_str(&inv.due_date)),
+        &format!(
+            "{} jatuh tempo {}",
+            time::rupiah(inv.total),
+            time::date_label_str(&inv.due_date)
+        ),
         &format!("/portal/tagihan/{id}"),
     )
     .await?;
@@ -759,7 +931,9 @@ pub async fn cancel(
         return Err(AppError::conflict("Tagihan ini tidak bisa dibatalkan"));
     }
     if inv.paid > 0 {
-        return Err(AppError::conflict("Tagihan sudah punya pembayaran. Batalkan pembayarannya terlebih dahulu"));
+        return Err(AppError::conflict(
+            "Tagihan sudah punya pembayaran. Batalkan pembayarannya terlebih dahulu",
+        ));
     }
     let mut tx = crate::db::begin_write_tx(&st.db, st.cfg.is_sqlite()).await?;
     if !crate::db::lock_invoice(&mut tx, st.cfg.is_sqlite(), id).await? {
@@ -780,7 +954,9 @@ pub async fn cancel(
     .fetch_one(&mut *tx)
     .await?;
     if locked_paid > 0 {
-        return Err(AppError::conflict("Tagihan sudah punya pembayaran. Batalkan pembayarannya terlebih dahulu"));
+        return Err(AppError::conflict(
+            "Tagihan sudah punya pembayaran. Batalkan pembayarannya terlebih dahulu",
+        ));
     }
     let active_attempts: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM payment_attempts WHERE invoice_id = $1 AND status IN ('created', 'pending')",
@@ -803,7 +979,15 @@ pub async fn cancel(
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    audit::log(&mut *tx, &user, "invoice.cancel", "invoice", id, format!("Membatalkan tagihan {}: {}", inv.number, b.reason.trim())).await?;
+    audit::log(
+        &mut *tx,
+        &user,
+        "invoice.cancel",
+        "invoice",
+        id,
+        format!("Membatalkan tagihan {}: {}", inv.number, b.reason.trim()),
+    )
+    .await?;
     tx.commit().await?;
     Ok(ok())
 }

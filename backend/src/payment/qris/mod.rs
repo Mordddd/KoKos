@@ -65,7 +65,10 @@ mod tests {
         let mut bad = payload.clone();
         bad.pop();
         bad.push(if payload.ends_with('0') { '1' } else { '0' });
-        assert!(matches!(verify_crc16(&bad), Err(QrisError::CrcMismatch { .. })));
+        assert!(matches!(
+            verify_crc16(&bad),
+            Err(QrisError::CrcMismatch { .. })
+        ));
     }
 
     #[test]
@@ -133,7 +136,13 @@ mod tests {
     fn rejects_converting_already_dynamic_or_invalid_amount() {
         let raw = build_test_static_qris("KOS CENDANA TEST", "YOGYAKARTA");
         assert_eq!(
-            convert_static_to_dynamic(&raw, &ConvertOptions { amount: 0, fee: None }),
+            convert_static_to_dynamic(
+                &raw,
+                &ConvertOptions {
+                    amount: 0,
+                    fee: None
+                }
+            ),
             Err(QrisError::InvalidAmount)
         );
         let dyn_qris = convert_static_to_dynamic(

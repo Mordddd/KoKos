@@ -51,7 +51,11 @@ fn tenant_select(is_production: bool) -> String {
     )
 }
 
-pub async fn list(State(st): State<AppState>, user: CurrentUser, Query(p): Query<ListParams>) -> AppResult<Json<Page<TenantRow>>> {
+pub async fn list(
+    State(st): State<AppState>,
+    user: CurrentUser,
+    Query(p): Query<ListParams>,
+) -> AppResult<Json<Page<TenantRow>>> {
     user.staff()?;
     let sel = tenant_select(st.is_production());
     let mut q = Qb::new("");
@@ -70,13 +74,18 @@ pub async fn list(State(st): State<AppState>, user: CurrentUser, Query(p): Query
     if let Some(term) = p.q() {
         let l = like(term);
         q.push(" AND (LOWER(x.name) LIKE ").bind_s(l.clone());
-        q.push(" OR LOWER(COALESCE(x.phone, '')) LIKE ").bind_s(l.clone());
-        q.push(" OR LOWER(COALESCE(x.room_number, '')) LIKE ").bind_s(l);
+        q.push(" OR LOWER(COALESCE(x.phone, '')) LIKE ")
+            .bind_s(l.clone());
+        q.push(" OR LOWER(COALESCE(x.room_number, '')) LIKE ")
+            .bind_s(l);
         q.push(")");
     }
     let where_sql = q.sql.clone();
 
-    let mut count = Qb { sql: format!("SELECT COUNT(*) FROM ({sel}{where_sql}) c"), args: q.args.clone() };
+    let mut count = Qb {
+        sql: format!("SELECT COUNT(*) FROM ({sel}{where_sql}) c"),
+        args: q.args.clone(),
+    };
     let total: i64 = count.query_scalar().fetch_one(&st.db).await?;
     let _ = &mut count;
 
@@ -90,12 +99,24 @@ pub async fn list(State(st): State<AppState>, user: CurrentUser, Query(p): Query
         ],
         "x.name",
     );
-    let order = if p.sort.is_none() { "x.name ASC".to_string() } else { order };
-    let mut list = Qb { sql: format!("{sel}{where_sql} ORDER BY {order}, x.id LIMIT "), args: q.args };
+    let order = if p.sort.is_none() {
+        "x.name ASC".to_string()
+    } else {
+        order
+    };
+    let mut list = Qb {
+        sql: format!("{sel}{where_sql} ORDER BY {order}, x.id LIMIT "),
+        args: q.args,
+    };
     list.bind_i(p.per_page());
     list.push(" OFFSET ").bind_i(p.offset());
     let items = list.query_as::<TenantRow>().fetch_all(&st.db).await?;
-    Ok(Json(Page { items, total, page: p.page(), per_page: p.per_page() }))
+    Ok(Json(Page {
+        items,
+        total,
+        page: p.page(),
+        per_page: p.per_page(),
+    }))
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -162,7 +183,11 @@ pub fn invoice_brief_sql(where_sql: &str, is_production: bool) -> String {
     )
 }
 
-pub async fn detail(State(st): State<AppState>, user: CurrentUser, Path(id): Path<i64>) -> AppResult<Json<Value>> {
+pub async fn detail(
+    State(st): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Value>> {
     user.staff()?;
     let tenant: TenantFull = sqlx::query_as(
         "SELECT id, name, phone, email, id_number, occupation, emergency_contact, notes, archived_at, created_at \
@@ -184,11 +209,12 @@ pub async fn detail(State(st): State<AppState>, user: CurrentUser, Path(id): Pat
     .await?;
 
     let is_prod = st.is_production();
-    let invoices: Vec<InvoiceBrief> = sqlx::query_as(&invoice_brief_sql("i.tenant_id = $2", is_prod))
-        .bind(time::today_str())
-        .bind(id)
-        .fetch_all(&st.db)
-        .await?;
+    let invoices: Vec<InvoiceBrief> =
+        sqlx::query_as(&invoice_brief_sql("i.tenant_id = $2", is_prod))
+            .bind(time::today_str())
+            .bind(id)
+            .fetch_all(&st.db)
+            .await?;
 
     let pay_f = billing::env_filter("p", is_prod);
     let payments: Vec<PaymentBrief> = sqlx::query_as(&format!(
@@ -245,15 +271,27 @@ fn validate_tenant(b: &TenantBody) -> AppResult<()> {
     c.require("name", &b.name, "Nama penyewa wajib diisi");
     if let Some(p) = opt(&b.phone) {
         let digits = p.chars().filter(|c| c.is_ascii_digit()).count();
-        c.when(!(9..=15).contains(&digits), "phone", "Nomor HP tidak valid, contoh 0812 3456 7890");
+        c.when(
+            !(9..=15).contains(&digits),
+            "phone",
+            "Nomor HP tidak valid, contoh 0812 3456 7890",
+        );
     }
     if let Some(e) = opt(&b.email) {
-        c.when(!e.contains('@') || !e.contains('.'), "email", "Format email tidak valid");
+        c.when(
+            !e.contains('@') || !e.contains('.'),
+            "email",
+            "Format email tidak valid",
+        );
     }
     c.finish()
 }
 
-pub async fn create(State(st): State<AppState>, user: CurrentUser, Json(b): Json<TenantBody>) -> AppResult<Json<Value>> {
+pub async fn create(
+    State(st): State<AppState>,
+    user: CurrentUser,
+    Json(b): Json<TenantBody>,
+) -> AppResult<Json<Value>> {
     user.staff()?;
     validate_tenant(&b)?;
     if let Some(a) = &b.assign {
@@ -275,7 +313,15 @@ pub async fn create(State(st): State<AppState>, user: CurrentUser, Json(b): Json
     .bind(time::now_str())
     .fetch_one(&mut *tx)
     .await?;
-    audit::log(&mut *tx, &user, "tenant.create", "tenant", id, format!("Menambah penyewa {}", b.name.trim())).await?;
+    audit::log(
+        &mut *tx,
+        &user,
+        "tenant.create",
+        "tenant",
+        id,
+        format!("Menambah penyewa {}", b.name.trim()),
+    )
+    .await?;
     if let Some(a) = &b.assign {
         do_assign(&mut tx, &user, id, b.name.trim(), a).await?;
     }
@@ -311,16 +357,36 @@ pub async fn update(
     if n == 0 {
         return Err(AppError::NotFound);
     }
-    audit::log(&mut *tx, &user, "tenant.update", "tenant", id, format!("Mengubah data penyewa {}", b.name.trim())).await?;
+    audit::log(
+        &mut *tx,
+        &user,
+        "tenant.update",
+        "tenant",
+        id,
+        format!("Mengubah data penyewa {}", b.name.trim()),
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(json!({ "id": id })))
 }
 
 fn validate_assign(a: &AssignBody) -> AppResult<()> {
     let mut c = Check::new();
-    c.when(time::parse_date(&a.start_date).is_none(), "start_date", "Pilih tanggal masuk");
-    c.when(a.rent_amount.is_some_and(|r| r <= 0), "rent_amount", "Harga sewa harus lebih dari Rp0");
-    c.when(a.period_months.is_some_and(|m| !(1..=24).contains(&m)), "period_months", "Lama sewa antara 1 dan 24 bulan");
+    c.when(
+        time::parse_date(&a.start_date).is_none(),
+        "start_date",
+        "Pilih tanggal masuk",
+    );
+    c.when(
+        a.rent_amount.is_some_and(|r| r <= 0),
+        "rent_amount",
+        "Harga sewa harus lebih dari Rp0",
+    );
+    c.when(
+        a.period_months.is_some_and(|m| !(1..=24).contains(&m)),
+        "period_months",
+        "Lama sewa antara 1 dan 24 bulan",
+    );
     c.finish()
 }
 
@@ -339,19 +405,28 @@ async fn do_assign(
     .bind(user.org_id)
     .fetch_optional(&mut **tx)
     .await?;
-    let (status, rent, number, pname) = room.ok_or_else(|| AppError::field("room_id", "Kamar tidak ditemukan"))?;
+    let (status, rent, number, pname) =
+        room.ok_or_else(|| AppError::field("room_id", "Kamar tidak ditemukan"))?;
     if status != "available" {
         return Err(AppError::field(
             "room_id",
-            if status == "occupied" { "Kamar ini sudah terisi" } else { "Kamar ini sedang dalam perbaikan" },
+            if status == "occupied" {
+                "Kamar ini sudah terisi"
+            } else {
+                "Kamar ini sedang dalam perbaikan"
+            },
         ));
     }
-    let active: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM room_assignments WHERE tenant_id = $1 AND active = 1")
-        .bind(tenant_id)
-        .fetch_one(&mut **tx)
-        .await?;
+    let active: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM room_assignments WHERE tenant_id = $1 AND active = 1",
+    )
+    .bind(tenant_id)
+    .fetch_one(&mut **tx)
+    .await?;
     if active > 0 {
-        return Err(AppError::conflict("Penyewa ini masih menempati kamar lain. Selesaikan sewa lama terlebih dahulu"));
+        return Err(AppError::conflict(
+            "Penyewa ini masih menempati kamar lain. Selesaikan sewa lama terlebih dahulu",
+        ));
     }
     let rent_amount = a.rent_amount.unwrap_or(rent);
     let res = sqlx::query(
@@ -368,11 +443,16 @@ async fn do_assign(
     .await;
     if let Err(e) = res {
         if crate::error::is_unique_violation(&e) {
-            return Err(AppError::conflict("Kamar atau penyewa ini sudah punya sewa aktif"));
+            return Err(AppError::conflict(
+                "Kamar atau penyewa ini sudah punya sewa aktif",
+            ));
         }
         return Err(e.into());
     }
-    sqlx::query("UPDATE rooms SET status = 'occupied' WHERE id = $1").bind(a.room_id).execute(&mut **tx).await?;
+    sqlx::query("UPDATE rooms SET status = 'occupied' WHERE id = $1")
+        .bind(a.room_id)
+        .execute(&mut **tx)
+        .await?;
     audit::log(
         &mut **tx,
         user,
@@ -392,7 +472,11 @@ async fn do_assign(
     Ok(())
 }
 
-async fn tenant_name(tx: &mut sqlx::Transaction<'_, sqlx::Any>, user: &CurrentUser, id: i64) -> AppResult<(String, Option<String>)> {
+async fn tenant_name(
+    tx: &mut sqlx::Transaction<'_, sqlx::Any>,
+    user: &CurrentUser,
+    id: i64,
+) -> AppResult<(String, Option<String>)> {
     sqlx::query_as("SELECT name, archived_at FROM tenants WHERE id = $1 AND organization_id = $2")
         .bind(id)
         .bind(user.org_id)
@@ -431,42 +515,67 @@ pub async fn checkout(
     Json(b): Json<CheckoutBody>,
 ) -> AppResult<Json<super::Ok>> {
     user.staff()?;
-    let end = time::parse_date(&b.end_date).ok_or_else(|| AppError::field("end_date", "Pilih tanggal keluar"))?;
+    let end = time::parse_date(&b.end_date)
+        .ok_or_else(|| AppError::field("end_date", "Pilih tanggal keluar"))?;
     let mut tx = st.db.begin().await?;
     let (name, _) = tenant_name(&mut tx, &user, id).await?;
-    let a: Option<(i64, i64, String)> =
-        sqlx::query_as("SELECT id, room_id, start_date FROM room_assignments WHERE tenant_id = $1 AND active = 1")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?;
-    let (aid, room_id, start) = a.ok_or_else(|| AppError::conflict("Penyewa ini tidak sedang menempati kamar"))?;
+    let a: Option<(i64, i64, String)> = sqlx::query_as(
+        "SELECT id, room_id, start_date FROM room_assignments WHERE tenant_id = $1 AND active = 1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (aid, room_id, start) =
+        a.ok_or_else(|| AppError::conflict("Penyewa ini tidak sedang menempati kamar"))?;
     if time::parse_date(&start).is_some_and(|s| end < s) {
-        return Err(AppError::field("end_date", "Tanggal keluar sebelum tanggal masuk"));
+        return Err(AppError::field(
+            "end_date",
+            "Tanggal keluar sebelum tanggal masuk",
+        ));
     }
     sqlx::query("UPDATE room_assignments SET active = 0, end_date = $1 WHERE id = $2")
         .bind(end.format("%Y-%m-%d").to_string())
         .bind(aid)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("UPDATE rooms SET status = 'available' WHERE id = $1").bind(room_id).execute(&mut *tx).await?;
-    audit::log(&mut *tx, &user, "tenant.checkout", "tenant", id, format!("{} keluar per {}", name, time::date_label(end))).await?;
+    sqlx::query("UPDATE rooms SET status = 'available' WHERE id = $1")
+        .bind(room_id)
+        .execute(&mut *tx)
+        .await?;
+    audit::log(
+        &mut *tx,
+        &user,
+        "tenant.checkout",
+        "tenant",
+        id,
+        format!("{} keluar per {}", name, time::date_label(end)),
+    )
+    .await?;
     tx.commit().await?;
     Ok(ok())
 }
 
-pub async fn archive(State(st): State<AppState>, user: CurrentUser, Path(id): Path<i64>) -> AppResult<Json<super::Ok>> {
+pub async fn archive(
+    State(st): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<super::Ok>> {
     user.owner()?;
     let mut tx = st.db.begin().await?;
     let (name, archived) = tenant_name(&mut tx, &user, id).await?;
     if archived.is_some() {
         return Ok(ok());
     }
-    let active: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM room_assignments WHERE tenant_id = $1 AND active = 1")
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await?;
+    let active: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM room_assignments WHERE tenant_id = $1 AND active = 1",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
     if active > 0 {
-        return Err(AppError::conflict("Penyewa masih menempati kamar. Catat tanggal keluar terlebih dahulu"));
+        return Err(AppError::conflict(
+            "Penyewa masih menempati kamar. Catat tanggal keluar terlebih dahulu",
+        ));
     }
     let eff = billing::effective_total_sql("i", st.is_production());
     let paid = billing::paid_sum_sql("i", st.is_production());
@@ -478,12 +587,35 @@ pub async fn archive(State(st): State<AppState>, user: CurrentUser, Path(id): Pa
     .fetch_one(&mut *tx)
     .await?;
     if owed > 0 {
-        return Err(AppError::conflict(format!("Penyewa masih punya tagihan {}. Selesaikan atau batalkan tagihannya dulu", time::rupiah(owed))));
+        return Err(AppError::conflict(format!(
+            "Penyewa masih punya tagihan {}. Selesaikan atau batalkan tagihannya dulu",
+            time::rupiah(owed)
+        )));
     }
-    sqlx::query("UPDATE tenants SET archived_at = $1 WHERE id = $2").bind(time::now_str()).bind(id).execute(&mut *tx).await?;
-    sqlx::query("UPDATE users SET active = 0 WHERE tenant_id = $1").bind(id).execute(&mut *tx).await?;
-    sqlx::query("DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE tenant_id = $1)").bind(id).execute(&mut *tx).await?;
-    audit::log(&mut *tx, &user, "tenant.archive", "tenant", id, format!("Mengarsipkan penyewa {name}")).await?;
+    sqlx::query("UPDATE tenants SET archived_at = $1 WHERE id = $2")
+        .bind(time::now_str())
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE users SET active = 0 WHERE tenant_id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE tenant_id = $1)",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    audit::log(
+        &mut *tx,
+        &user,
+        "tenant.archive",
+        "tenant",
+        id,
+        format!("Mengarsipkan penyewa {name}"),
+    )
+    .await?;
     tx.commit().await?;
     Ok(ok())
 }
@@ -505,7 +637,11 @@ pub async fn create_account(
     let email = b.email.trim().to_lowercase();
     let mut c = Check::new();
     c.when(!email.contains('@'), "email", "Format email tidak valid");
-    c.when(b.password.chars().count() < 8, "password", "Kata sandi minimal 8 karakter");
+    c.when(
+        b.password.chars().count() < 8,
+        "password",
+        "Kata sandi minimal 8 karakter",
+    );
     c.finish()?;
     let mut tx = st.db.begin().await?;
     let (name, archived) = tenant_name(&mut tx, &user, id).await?;
@@ -513,7 +649,10 @@ pub async fn create_account(
         return Err(AppError::conflict("Penyewa ini sudah diarsipkan"));
     }
     let hash = auth::hash_password(&b.password)?;
-    let existing: Option<i64> = sqlx::query_scalar("SELECT id FROM users WHERE tenant_id = $1").bind(id).fetch_optional(&mut *tx).await?;
+    let existing: Option<i64> = sqlx::query_scalar("SELECT id FROM users WHERE tenant_id = $1")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
     let res = match existing {
         Some(uid) => {
             let r = sqlx::query("UPDATE users SET email = $1, password_hash = $2, active = 1 WHERE id = $3")
@@ -544,11 +683,22 @@ pub async fn create_account(
     };
     if let Err(e) = res {
         if crate::error::is_unique_violation(&e) {
-            return Err(AppError::field("email", "Email ini sudah dipakai akun lain"));
+            return Err(AppError::field(
+                "email",
+                "Email ini sudah dipakai akun lain",
+            ));
         }
         return Err(e.into());
     }
-    audit::log(&mut *tx, &user, "tenant.account", "tenant", id, format!("Mengatur akun portal untuk {name} ({email})")).await?;
+    audit::log(
+        &mut *tx,
+        &user,
+        "tenant.account",
+        "tenant",
+        id,
+        format!("Mengatur akun portal untuk {name} ({email})"),
+    )
+    .await?;
     tx.commit().await?;
     Ok(ok())
 }

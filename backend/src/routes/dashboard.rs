@@ -288,7 +288,9 @@ pub async fn search(
     user.staff()?;
     let term = p.q.as_deref().map(str::trim).unwrap_or("");
     if term.chars().count() < 2 {
-        return Ok(Json(json!({ "properties": [], "rooms": [], "tenants": [], "invoices": [] })));
+        return Ok(Json(
+            json!({ "properties": [], "rooms": [], "tenants": [], "invoices": [] }),
+        ));
     }
     let l = like(term);
 

@@ -32,11 +32,22 @@ pub fn api() -> Router<AppState> {
         .route("/dashboard", get(dashboard::overview))
         .route("/search", get(dashboard::search))
         // properties & rooms
-        .route("/properties", get(properties::list).post(properties::create))
-        .route("/properties/{id}", get(properties::detail).put(properties::update).delete(properties::remove))
+        .route(
+            "/properties",
+            get(properties::list).post(properties::create),
+        )
+        .route(
+            "/properties/{id}",
+            get(properties::detail)
+                .put(properties::update)
+                .delete(properties::remove),
+        )
         .route("/properties/{id}/archive", post(properties::archive))
         .route("/properties/{id}/rooms", post(properties::create_room))
-        .route("/properties/{id}/meters", get(meters::sheet).post(meters::save))
+        .route(
+            "/properties/{id}/meters",
+            get(meters::sheet).post(meters::save),
+        )
         .route("/rooms", get(properties::rooms))
         .route("/rooms/{id}", put(properties::update_room))
         .route("/rooms/{id}/archive", post(properties::archive_room))
@@ -51,7 +62,10 @@ pub fn api() -> Router<AppState> {
         .route("/invoices", get(invoices::list))
         .route("/invoices/preview", post(invoices::preview))
         .route("/invoices/generate", post(invoices::generate))
-        .route("/invoices/{id}", get(invoices::detail).put(invoices::update_draft))
+        .route(
+            "/invoices/{id}",
+            get(invoices::detail).put(invoices::update_draft),
+        )
         .route("/invoices/{id}/issue", post(invoices::issue))
         .route("/invoices/{id}/cancel", post(invoices::cancel))
         .route("/invoices/{id}/payments", post(payments::record))
@@ -63,23 +77,53 @@ pub fn api() -> Router<AppState> {
         // online payments & gateway monitoring
         .route("/payments/methods", get(online_payments::methods))
         .route("/payment-attempts/{id}", get(online_payments::get_attempt))
-        .route("/payment-attempts/{id}/status", get(online_payments::attempt_status))
-        .route("/payment-attempts/{id}/cancel", post(online_payments::cancel_attempt))
-        .route("/sandbox/simulate-webhook", post(online_payments::simulate_sandbox_webhook))
+        .route(
+            "/payment-attempts/{id}/status",
+            get(online_payments::attempt_status),
+        )
+        .route(
+            "/payment-attempts/{id}/cancel",
+            post(online_payments::cancel_attempt),
+        )
+        .route(
+            "/sandbox/simulate-webhook",
+            post(online_payments::simulate_sandbox_webhook),
+        )
         .route("/owner/payments", get(online_payments::owner_list))
-        .route("/owner/payments/reconciliation", get(online_payments::reconciliations))
+        .route(
+            "/owner/payments/reconciliation",
+            get(online_payments::reconciliations),
+        )
         .route(
             "/owner/payments/reconciliation/{id}/resolve",
             post(online_payments::resolve_reconciliation),
         )
         .route("/owner/payments/{id}", get(online_payments::owner_detail))
-        .route("/owner/payments/{id}/sync", post(online_payments::owner_sync))
-        .route("/owner/payments/{id}/refund", post(online_payments::owner_refund))
-        .route("/owner/refunds/{id}/complete", post(online_payments::complete_manual_refund))
+        .route(
+            "/owner/payments/{id}/sync",
+            post(online_payments::owner_sync),
+        )
+        .route(
+            "/owner/payments/{id}/refund",
+            post(online_payments::owner_refund),
+        )
+        .route(
+            "/owner/refunds/{id}/complete",
+            post(online_payments::complete_manual_refund),
+        )
         .route("/owner/webhooks", get(online_payments::owner_webhooks))
-        .route("/owner/webhooks/{id}/retry", post(online_payments::owner_retry_webhook))
-        .route("/owner/reconciliation/runs", get(online_payments::reconciliation_runs))
-        .route("/owner/reconciliation/run", post(online_payments::trigger_reconciliation))
+        .route(
+            "/owner/webhooks/{id}/retry",
+            post(online_payments::owner_retry_webhook),
+        )
+        .route(
+            "/owner/reconciliation/runs",
+            get(online_payments::reconciliation_runs),
+        )
+        .route(
+            "/owner/reconciliation/run",
+            post(online_payments::trigger_reconciliation),
+        )
         // payments
         .route("/payments", get(payments::list))
         .route("/payments/{id}", get(payments::detail))
@@ -92,7 +136,10 @@ pub fn api() -> Router<AppState> {
         .route("/reminders/history", get(reminders::history))
         // expenses
         .route("/expenses", get(expenses::list).post(expenses::create))
-        .route("/expenses/{id}", put(expenses::update).delete(expenses::remove))
+        .route(
+            "/expenses/{id}",
+            put(expenses::update).delete(expenses::remove),
+        )
         // reports
         .route("/reports/summary", get(reports::summary))
         .route("/reports/export/{kind}", get(reports::export))
@@ -160,7 +207,10 @@ impl ListParams {
 }
 
 pub fn opt(s: &Option<String>) -> Option<String> {
-    s.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(String::from)
+    s.as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(String::from)
 }
 
 #[derive(Serialize)]

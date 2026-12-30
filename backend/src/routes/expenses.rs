@@ -130,10 +130,18 @@ pub struct ExpenseBody {
 
 fn validate(b: &ExpenseBody) -> AppResult<()> {
     let mut c = Check::new();
-    c.when(!CATEGORIES.contains(&b.category.as_str()), "category", "Pilih kategori pengeluaran");
+    c.when(
+        !CATEGORIES.contains(&b.category.as_str()),
+        "category",
+        "Pilih kategori pengeluaran",
+    );
     c.require("description", &b.description, "Isi keterangan pengeluaran");
     c.when(b.amount <= 0, "amount", "Nominal harus lebih dari Rp0");
-    c.when(time::parse_date(&b.spent_at).is_none(), "spent_at", "Pilih tanggal pengeluaran");
+    c.when(
+        time::parse_date(&b.spent_at).is_none(),
+        "spent_at",
+        "Pilih tanggal pengeluaran",
+    );
     c.finish()
 }
 
@@ -179,7 +187,11 @@ pub async fn create(
         "expense.create",
         "expense",
         id,
-        format!("Mencatat pengeluaran {}: {}", b.description.trim(), time::rupiah(b.amount)),
+        format!(
+            "Mencatat pengeluaran {}: {}",
+            b.description.trim(),
+            time::rupiah(b.amount)
+        ),
     )
     .await?;
     tx.commit().await?;
@@ -231,7 +243,11 @@ pub async fn update(
         "expense.update",
         "expense",
         id,
-        format!("Mengubah pengeluaran {}: {}", b.description.trim(), time::rupiah(b.amount)),
+        format!(
+            "Mengubah pengeluaran {}: {}",
+            b.description.trim(),
+            time::rupiah(b.amount)
+        ),
     )
     .await?;
     tx.commit().await?;
@@ -253,7 +269,10 @@ pub async fn remove(
     .fetch_optional(&mut *tx)
     .await?;
     let (desc, amount) = row.ok_or(AppError::NotFound)?;
-    sqlx::query("DELETE FROM expenses WHERE id = $1").bind(id).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM expenses WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     audit::log(
         &mut *tx,
         &user,

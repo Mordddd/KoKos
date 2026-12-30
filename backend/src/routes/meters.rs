@@ -212,7 +212,13 @@ pub async fn save(
                     &format!("{p}.current_reading"),
                     "Angka sekarang lebih kecil dari sebelumnya. Aktifkan koreksi jika meteran diganti",
                 );
-            } else if r.correction_note.as_deref().map(str::trim).unwrap_or("").is_empty() {
+            } else if r
+                .correction_note
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+            {
                 c.add(
                     &format!("{p}.correction_note"),
                     "Tuliskan alasan koreksi meteran",
@@ -234,7 +240,8 @@ pub async fn save(
         .bind(property_id)
         .fetch_optional(&mut *tx)
         .await?;
-        let room_num = room_num.ok_or_else(|| AppError::bad("Ada kamar yang tidak sesuai dengan properti ini"))?;
+        let room_num = room_num
+            .ok_or_else(|| AppError::bad("Ada kamar yang tidak sesuai dengan properti ini"))?;
 
         let existing_id: Option<i64> = sqlx::query_scalar(
             "SELECT id FROM meter_readings WHERE room_id = $1 AND kind = $2 AND period = $3",
@@ -245,8 +252,20 @@ pub async fn save(
         .fetch_optional(&mut *tx)
         .await?;
 
-        let corr = if r.is_correction && r.current_reading < r.previous_reading { 1i64 } else { if r.is_correction { 1 } else { 0 } };
-        let note = r.correction_note.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let corr = if r.is_correction && r.current_reading < r.previous_reading {
+            1i64
+        } else {
+            if r.is_correction {
+                1
+            } else {
+                0
+            }
+        };
+        let note = r
+            .correction_note
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
 
         match existing_id {
             Some(rid) => {
@@ -284,7 +303,11 @@ pub async fn save(
                 .await?;
             }
         }
-        let kind_label = if r.kind == "electricity" { "listrik" } else { "air" };
+        let kind_label = if r.kind == "electricity" {
+            "listrik"
+        } else {
+            "air"
+        };
         let detail = if corr == 1 {
             format!(
                 "Koreksi meteran {kind_label} kamar {room_num} ({}): {} -> {} ({})",

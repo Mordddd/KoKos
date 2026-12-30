@@ -33,7 +33,12 @@ struct UserRow {
 fn client_ip(headers: &HeaderMap, exts: &Extensions, trust_proxy: bool) -> String {
     if trust_proxy {
         if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-            if let Some(first) = xff.split(',').next().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(first) = xff
+                .split(',')
+                .next()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 return first.to_string();
             }
         }
@@ -103,7 +108,10 @@ pub async fn login(
     Ok((AppendHeaders([(SET_COOKIE, cookie)]), Json(me)))
 }
 
-pub async fn logout(State(st): State<AppState>, headers: HeaderMap) -> AppResult<impl IntoResponse> {
+pub async fn logout(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<impl IntoResponse> {
     let token = headers
         .get(axum::http::header::COOKIE)
         .and_then(|h| h.to_str().ok())

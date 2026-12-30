@@ -79,10 +79,23 @@ pub async fn update(
     let prefix = b.invoice_prefix.trim().to_uppercase();
     let mut c = Check::new();
     c.require("name", &b.name, "Nama usaha kos wajib diisi");
-    c.when(prefix.is_empty() || prefix.len() > 8 || !prefix.chars().all(|ch| ch.is_ascii_alphanumeric()),
-        "invoice_prefix", "Awalan tagihan 1–8 huruf atau angka tanpa spasi");
-    c.require("reminder_template", &b.reminder_template, "Templat pengingat tidak boleh kosong");
-    c.when(!(1..=30).contains(&b.upcoming_days), "upcoming_days", "Rentang pengingat antara 1 dan 30 hari");
+    c.when(
+        prefix.is_empty()
+            || prefix.len() > 8
+            || !prefix.chars().all(|ch| ch.is_ascii_alphanumeric()),
+        "invoice_prefix",
+        "Awalan tagihan 1–8 huruf atau angka tanpa spasi",
+    );
+    c.require(
+        "reminder_template",
+        &b.reminder_template,
+        "Templat pengingat tidak boleh kosong",
+    );
+    c.when(
+        !(1..=30).contains(&b.upcoming_days),
+        "upcoming_days",
+        "Rentang pengingat antara 1 dan 30 hari",
+    );
     c.finish()?;
 
     let mut tx = st.db.begin().await?;
@@ -106,7 +119,15 @@ pub async fn update(
     .bind(user.org_id)
     .execute(&mut *tx)
     .await?;
-    audit::log(&mut *tx, &user, "settings.update", "organization", user.org_id, "Memperbarui pengaturan usaha kos").await?;
+    audit::log(
+        &mut *tx,
+        &user,
+        "settings.update",
+        "organization",
+        user.org_id,
+        "Memperbarui pengaturan usaha kos",
+    )
+    .await?;
     tx.commit().await?;
     Ok(ok())
 }
@@ -122,7 +143,10 @@ pub struct UserListRow {
     pub created_at: String,
 }
 
-pub async fn users(State(st): State<AppState>, user: CurrentUser) -> AppResult<Json<Vec<UserListRow>>> {
+pub async fn users(
+    State(st): State<AppState>,
+    user: CurrentUser,
+) -> AppResult<Json<Vec<UserListRow>>> {
     user.owner()?;
     let rows: Vec<UserListRow> = sqlx::query_as(
         "SELECT id, name, email, role, active, last_login_at, created_at FROM users \
@@ -151,9 +175,21 @@ pub async fn create_user(
     let email = b.email.trim().to_lowercase();
     let mut c = Check::new();
     c.require("name", &b.name, "Nama wajib diisi");
-    c.when(!email.contains('@') || !email.contains('.'), "email", "Format email tidak valid");
-    c.when(!["owner", "staff"].contains(&b.role.as_str()), "role", "Pilih peran Pemilik atau Staf");
-    c.when(b.password.chars().count() < 8, "password", "Kata sandi minimal 8 karakter");
+    c.when(
+        !email.contains('@') || !email.contains('.'),
+        "email",
+        "Format email tidak valid",
+    );
+    c.when(
+        !["owner", "staff"].contains(&b.role.as_str()),
+        "role",
+        "Pilih peran Pemilik atau Staf",
+    );
+    c.when(
+        b.password.chars().count() < 8,
+        "password",
+        "Kata sandi minimal 8 karakter",
+    );
     c.finish()?;
 
     let hash = auth::hash_password(&b.password)?;
@@ -177,7 +213,15 @@ pub async fn create_user(
         }
         Err(e) => return Err(e.into()),
     };
-    audit::log(&mut *tx, &user, "user.create", "user", id, format!("Menambah akun {} ({})", b.name.trim(), b.role)).await?;
+    audit::log(
+        &mut *tx,
+        &user,
+        "user.create",
+        "user",
+        id,
+        format!("Menambah akun {} ({})", b.name.trim(), b.role),
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(json!({ "id": id })))
 }
@@ -199,14 +243,24 @@ pub async fn update_user(
     user.owner()?;
     let mut c = Check::new();
     c.require("name", &b.name, "Nama wajib diisi");
-    c.when(!["owner", "staff"].contains(&b.role.as_str()), "role", "Peran tidak valid");
+    c.when(
+        !["owner", "staff"].contains(&b.role.as_str()),
+        "role",
+        "Peran tidak valid",
+    );
     if let Some(pw) = b.password.as_deref().filter(|s| !s.is_empty()) {
-        c.when(pw.chars().count() < 8, "password", "Kata sandi minimal 8 karakter");
+        c.when(
+            pw.chars().count() < 8,
+            "password",
+            "Kata sandi minimal 8 karakter",
+        );
     }
     c.finish()?;
 
     if id == user.id && !b.active {
-        return Err(AppError::conflict("Anda tidak dapat menonaktifkan akun sendiri"));
+        return Err(AppError::conflict(
+            "Anda tidak dapat menonaktifkan akun sendiri",
+        ));
     }
 
     let target: Option<(String, i64)> = sqlx::query_as(
@@ -227,7 +281,9 @@ pub async fn update_user(
         .fetch_one(&st.db)
         .await?;
         if owners <= 1 {
-            return Err(AppError::conflict("Minimal harus ada satu akun pemilik aktif"));
+            return Err(AppError::conflict(
+                "Minimal harus ada satu akun pemilik aktif",
+            ));
         }
     }
 
@@ -236,14 +292,16 @@ pub async fn update_user(
     if let Some(pw) = b.password.as_deref().filter(|s| !s.is_empty()) {
         pw_changed = true;
         let hash = auth::hash_password(pw)?;
-        sqlx::query("UPDATE users SET name = $1, role = $2, active = $3, password_hash = $4 WHERE id = $5")
-            .bind(b.name.trim())
-            .bind(&b.role)
-            .bind(if b.active { 1i64 } else { 0 })
-            .bind(hash)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "UPDATE users SET name = $1, role = $2, active = $3, password_hash = $4 WHERE id = $5",
+        )
+        .bind(b.name.trim())
+        .bind(&b.role)
+        .bind(if b.active { 1i64 } else { 0 })
+        .bind(hash)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     } else {
         sqlx::query("UPDATE users SET name = $1, role = $2, active = $3 WHERE id = $4")
             .bind(b.name.trim())
@@ -254,10 +312,16 @@ pub async fn update_user(
             .await?;
     }
     if !b.active || pw_changed {
-        sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(id).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
     }
     let detail = if pw_changed {
-        format!("Memperbarui akun {} dan mereset kata sandi (semua sesi dicabut)", b.name.trim())
+        format!(
+            "Memperbarui akun {} dan mereset kata sandi (semua sesi dicabut)",
+            b.name.trim()
+        )
     } else {
         format!("Memperbarui akun {}", b.name.trim())
     };

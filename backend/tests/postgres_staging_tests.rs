@@ -87,7 +87,13 @@ async fn send(
         .get(header::SET_COOKIE)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.split(';').next().unwrap_or(s).to_string());
-    let raw = resp.into_body().collect().await.unwrap().to_bytes().to_vec();
+    let raw = resp
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec();
     let val = serde_json::from_slice(&raw).unwrap_or(Value::Null);
     (status, sc, val)
 }
@@ -152,7 +158,10 @@ async fn postgres_migrations_concurrency_for_update_and_ledger_integrity() {
     .execute(&pool)
     .await
     .expect("seed legacy pg webhook");
-    sqlx::raw_sql(m3).execute(&pool).await.expect("pg 0003 upgrade");
+    sqlx::raw_sql(m3)
+        .execute(&pool)
+        .await
+        .expect("pg 0003 upgrade");
 
     let (migrated_st, migrated_cnt): (String, i64) = sqlx::query_as(
         "SELECT processing_status, attempt_count FROM payment_webhook_events WHERE provider_event_id = 'pg-legacy-fail'",
@@ -171,7 +180,10 @@ async fn postgres_migrations_concurrency_for_update_and_ledger_integrity() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(idx_cnt, 6, "all 6 hardening indexes must exist on PostgreSQL");
+    assert_eq!(
+        idx_cnt, 6,
+        "all 6 hardening indexes must exist on PostgreSQL"
+    );
 
     let fk_cnt: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM information_schema.table_constraints \
@@ -203,15 +215,50 @@ async fn postgres_migrations_concurrency_for_update_and_ledger_integrity() {
     // --- 3. Concurrent payment attempts on Sari (PostgreSQL FOR UPDATE) ---
     let sari_uri = format!("/api/invoices/{sari_inv}/payment-attempts");
     let (r1, r2, r3) = tokio::join!(
-        send(&app, Method::POST, &sari_uri, Some(&sari), Some(json!({ "payment_method": "qris" }))),
-        send(&app, Method::POST, &sari_uri, Some(&sari), Some(json!({ "payment_method": "qris" }))),
-        send(&app, Method::POST, &sari_uri, Some(&sari), Some(json!({ "payment_method": "qris" })))
+        send(
+            &app,
+            Method::POST,
+            &sari_uri,
+            Some(&sari),
+            Some(json!({ "payment_method": "qris" }))
+        ),
+        send(
+            &app,
+            Method::POST,
+            &sari_uri,
+            Some(&sari),
+            Some(json!({ "payment_method": "qris" }))
+        ),
+        send(
+            &app,
+            Method::POST,
+            &sari_uri,
+            Some(&sari),
+            Some(json!({ "payment_method": "qris" }))
+        )
     );
     let statuses = [r1.0, r2.0, r3.0];
-    assert_eq!(statuses.iter().filter(|s| **s == StatusCode::OK).count(), 1, "got {statuses:?}");
-    assert_eq!(statuses.iter().filter(|s| **s == StatusCode::CONFLICT).count(), 2, "got {statuses:?}");
+    assert_eq!(
+        statuses.iter().filter(|s| **s == StatusCode::OK).count(),
+        1,
+        "got {statuses:?}"
+    );
+    assert_eq!(
+        statuses
+            .iter()
+            .filter(|s| **s == StatusCode::CONFLICT)
+            .count(),
+        2,
+        "got {statuses:?}"
+    );
 
-    let winner = if r1.0 == StatusCode::OK { r1.2 } else if r2.0 == StatusCode::OK { r2.2 } else { r3.2 };
+    let winner = if r1.0 == StatusCode::OK {
+        r1.2
+    } else if r2.0 == StatusCode::OK {
+        r2.2
+    } else {
+        r3.2
+    };
     let sari_ref = winner["provider_reference"].as_str().unwrap().to_string();
     let sari_att_id = winner["id"].as_i64().unwrap();
 
@@ -233,12 +280,16 @@ async fn postgres_migrations_concurrency_for_update_and_ledger_integrity() {
     for w in [&w1, &w2, &w3, &w4, &w5] {
         assert_eq!(w.0, StatusCode::OK);
     }
-    let sari_pay_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM payments WHERE payment_attempt_id = $1")
-        .bind(sari_att_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(sari_pay_rows, 1, "must create strictly 1 ledger payment row under 5x webhook storm");
+    let sari_pay_rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM payments WHERE payment_attempt_id = $1")
+            .bind(sari_att_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        sari_pay_rows, 1,
+        "must create strictly 1 ledger payment row under 5x webhook storm"
+    );
 
     // --- 5. Concurrent manual refunds/QRIS refunds on Budi ---
     let (_, _, bq) = send(
@@ -251,24 +302,58 @@ async fn postgres_migrations_concurrency_for_update_and_ledger_integrity() {
     .await;
     let bq_id = bq["id"].as_i64().unwrap();
     let bq_ref = bq["provider_reference"].as_str().unwrap().to_string();
-    let (wst, _) = send_wh(&app, json!({
-        "event_id": "pg-evt-budi-full",
-        "reference": bq_ref,
-        "status": "succeeded",
-        "amount": budi_rem,
-        "currency": "IDR"
-    })).await;
+    let (wst, _) = send_wh(
+        &app,
+        json!({
+            "event_id": "pg-evt-budi-full",
+            "reference": bq_ref,
+            "status": "succeeded",
+            "amount": budi_rem,
+            "currency": "IDR"
+        }),
+    )
+    .await;
     assert_eq!(wst, StatusCode::OK);
 
     // Fire 2 simultaneous refunds each requesting 70% of paid amount -> strictly 1 succeeds!
     let r_amt = (budi_rem * 7) / 10;
     let ref_uri = format!("/api/owner/payments/{bq_id}/refund");
     let (rf1, rf2) = tokio::join!(
-        send(&app, Method::POST, &ref_uri, Some(&owner), Some(json!({ "amount": r_amt, "reason": "Race 1" }))),
-        send(&app, Method::POST, &ref_uri, Some(&owner), Some(json!({ "amount": r_amt, "reason": "Race 2" })))
+        send(
+            &app,
+            Method::POST,
+            &ref_uri,
+            Some(&owner),
+            Some(json!({ "amount": r_amt, "reason": "Race 1" }))
+        ),
+        send(
+            &app,
+            Method::POST,
+            &ref_uri,
+            Some(&owner),
+            Some(json!({ "amount": r_amt, "reason": "Race 2" }))
+        )
     );
-    assert_eq!([rf1.0, rf2.0].iter().filter(|s| **s == StatusCode::OK).count(), 1, "got {:?} {:?}", rf1, rf2);
-    assert_eq!([rf1.0, rf2.0].iter().filter(|s| **s == StatusCode::UNPROCESSABLE_ENTITY).count(), 1, "got {:?} {:?}", rf1, rf2);
+    assert_eq!(
+        [rf1.0, rf2.0]
+            .iter()
+            .filter(|s| **s == StatusCode::OK)
+            .count(),
+        1,
+        "got {:?} {:?}",
+        rf1,
+        rf2
+    );
+    assert_eq!(
+        [rf1.0, rf2.0]
+            .iter()
+            .filter(|s| **s == StatusCode::UNPROCESSABLE_ENTITY)
+            .count(),
+        1,
+        "got {:?} {:?}",
+        rf1,
+        rf2
+    );
 
     // --- 6. Ledger reconciliation invariant check across entire PostgreSQL DB ---
     let ledger_sum: i64 = sqlx::query_scalar(
@@ -277,27 +362,55 @@ async fn postgres_migrations_concurrency_for_update_and_ledger_integrity() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    let report = send(&app, Method::GET, "/api/reports/summary?from=2020-01-01&to=2030-12-31", Some(&owner), None).await.2;
-    assert_eq!(report["income_period"].as_i64().unwrap(), ledger_sum, "report income must equal ledger sum");
+    let report = send(
+        &app,
+        Method::GET,
+        "/api/reports/summary?from=2020-01-01&to=2030-12-31",
+        Some(&owner),
+        None,
+    )
+    .await
+    .2;
+    assert_eq!(
+        report["income_period"].as_i64().unwrap(),
+        ledger_sum,
+        "report income must equal ledger sum"
+    );
 
     // Verify Budi's invoice balance reflects the reopened refund amount!
-    let (_, _, binv_after) = send(&app, Method::GET, &format!("/api/invoices/{budi_inv}"), Some(&owner), None).await;
+    let (_, _, binv_after) = send(
+        &app,
+        Method::GET,
+        &format!("/api/invoices/{budi_inv}"),
+        Some(&owner),
+        None,
+    )
+    .await;
     assert_eq!(
-        binv_after["invoice"]["total"].as_i64().unwrap() - binv_after["invoice"]["paid"].as_i64().unwrap(),
+        binv_after["invoice"]["total"].as_i64().unwrap()
+            - binv_after["invoice"]["paid"].as_i64().unwrap(),
         r_amt
     );
 
     // Verify reconciliation sweep succeeds on PostgreSQL.
-    let (rst, _, rres) = send(&app, Method::POST, "/api/owner/reconciliation/run", Some(&owner), None).await;
+    let (rst, _, rres) = send(
+        &app,
+        Method::POST,
+        "/api/owner/reconciliation/run",
+        Some(&owner),
+        None,
+    )
+    .await;
     assert_eq!(rst, StatusCode::OK);
     assert_eq!(rres["status"].as_str(), Some("completed"));
 
     // --- 7. Verify carry-forward void works on PostgreSQL too ---
-    let (b_tid, b_rid): (i64, i64) = sqlx::query_as("SELECT tenant_id, room_id FROM invoices WHERE id = $1")
-        .bind(budi_inv)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let (b_tid, b_rid): (i64, i64) =
+        sqlx::query_as("SELECT tenant_id, room_id FROM invoices WHERE id = $1")
+            .bind(budi_inv)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     let next_p = time::Period::current().next().to_string();
     sqlx::query(
         "INSERT INTO meter_readings (room_id, kind, period, previous_reading, current_reading, is_correction, created_at) \
@@ -319,7 +432,17 @@ async fn postgres_migrations_concurrency_for_update_and_ledger_integrity() {
     .await;
     assert_eq!(gst, StatusCode::OK);
     let next_inv_id = gres["created"][0]["id"].as_i64().unwrap();
-    let total_before = send(&app, Method::GET, &format!("/api/invoices/{next_inv_id}"), Some(&owner), None).await.2["invoice"]["total"].as_i64().unwrap();
+    let total_before = send(
+        &app,
+        Method::GET,
+        &format!("/api/invoices/{next_inv_id}"),
+        Some(&owner),
+        None,
+    )
+    .await
+    .2["invoice"]["total"]
+        .as_i64()
+        .unwrap();
 
     // Void Budi's original manual payment (800.000) -> downstream invoice rises by 800.000.
     let (orig_pid, orig_amt): (i64, i64) = sqlx::query_as(
@@ -330,10 +453,28 @@ async fn postgres_migrations_concurrency_for_update_and_ledger_integrity() {
     .await
     .unwrap();
     assert_eq!(
-        send(&app, Method::POST, &format!("/api/payments/{orig_pid}/void"), Some(&owner), Some(json!({ "reason": "PG void test" }))).await.0,
+        send(
+            &app,
+            Method::POST,
+            &format!("/api/payments/{orig_pid}/void"),
+            Some(&owner),
+            Some(json!({ "reason": "PG void test" }))
+        )
+        .await
+        .0,
         StatusCode::OK
     );
-    let total_after = send(&app, Method::GET, &format!("/api/invoices/{next_inv_id}"), Some(&owner), None).await.2["invoice"]["total"].as_i64().unwrap();
+    let total_after = send(
+        &app,
+        Method::GET,
+        &format!("/api/invoices/{next_inv_id}"),
+        Some(&owner),
+        None,
+    )
+    .await
+    .2["invoice"]["total"]
+        .as_i64()
+        .unwrap();
     assert_eq!(total_after, total_before + orig_amt);
 
     let _ = std::fs::remove_dir_all(&tmp);

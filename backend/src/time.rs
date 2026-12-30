@@ -46,23 +46,38 @@ impl Period {
         Some(Self { year, month })
     }
     pub fn of(d: NaiveDate) -> Self {
-        Self { year: d.year(), month: d.month() }
+        Self {
+            year: d.year(),
+            month: d.month(),
+        }
     }
     pub fn current() -> Self {
         Self::of(today())
     }
     pub fn prev(self) -> Self {
         if self.month == 1 {
-            Self { year: self.year - 1, month: 12 }
+            Self {
+                year: self.year - 1,
+                month: 12,
+            }
         } else {
-            Self { year: self.year, month: self.month - 1 }
+            Self {
+                year: self.year,
+                month: self.month - 1,
+            }
         }
     }
     pub fn next(self) -> Self {
         if self.month == 12 {
-            Self { year: self.year + 1, month: 1 }
+            Self {
+                year: self.year + 1,
+                month: 1,
+            }
         } else {
-            Self { year: self.year, month: self.month + 1 }
+            Self {
+                year: self.year,
+                month: self.month + 1,
+            }
         }
     }
     pub fn first_day(self) -> NaiveDate {
@@ -92,8 +107,18 @@ impl std::fmt::Display for Period {
 
 pub fn month_name(m: u32) -> &'static str {
     [
-        "Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September",
-        "Oktober", "November", "Desember",
+        "Januari",
+        "Februari",
+        "Maret",
+        "April",
+        "Mei",
+        "Juni",
+        "Juli",
+        "Agustus",
+        "September",
+        "Oktober",
+        "November",
+        "Desember",
     ][(m.clamp(1, 12) - 1) as usize]
 }
 
@@ -103,7 +128,9 @@ pub fn date_label(d: NaiveDate) -> String {
 }
 
 pub fn date_label_str(s: &str) -> String {
-    parse_date(s).map(date_label).unwrap_or_else(|| s.to_string())
+    parse_date(s)
+        .map(date_label)
+        .unwrap_or_else(|| s.to_string())
 }
 
 /// Rp1.500.000, the Indonesian convention: dot as thousands separator, no decimals.
@@ -137,7 +164,10 @@ mod tests {
     fn periods() {
         let p = Period::parse("2026-02").unwrap();
         assert_eq!(p.prev().to_string(), "2026-01");
-        assert_eq!(Period::parse("2026-12").unwrap().next().to_string(), "2027-01");
+        assert_eq!(
+            Period::parse("2026-12").unwrap().next().to_string(),
+            "2027-01"
+        );
         assert_eq!(p.day(31).to_string(), "2026-02-28");
         assert_eq!(p.label(), "Februari 2026");
         assert!(Period::parse("2026-13").is_none());

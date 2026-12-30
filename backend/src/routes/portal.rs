@@ -59,12 +59,11 @@ pub async fn home(State(st): State<AppState>, user: CurrentUser) -> AppResult<Js
     .fetch_optional(&st.db)
     .await?;
 
-    let org: (String, Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT name, phone, payment_info FROM organizations WHERE id = $1",
-    )
-    .bind(user.org_id)
-    .fetch_one(&st.db)
-    .await?;
+    let org: (String, Option<String>, Option<String>) =
+        sqlx::query_as("SELECT name, phone, payment_info FROM organizations WHERE id = $1")
+            .bind(user.org_id)
+            .fetch_one(&st.db)
+            .await?;
 
     let is_prod = st.is_production();
     let invoices: Vec<InvoiceBrief> = sqlx::query_as(&invoice_brief_sql(

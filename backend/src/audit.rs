@@ -31,7 +31,14 @@ where
 }
 
 /// A notification for everyone who runs the kos (owner and staff).
-pub async fn notify_staff<'e, E>(ex: E, org_id: i64, kind: &str, title: &str, body: &str, link: &str) -> AppResult<()>
+pub async fn notify_staff<'e, E>(
+    ex: E,
+    org_id: i64,
+    kind: &str,
+    title: &str,
+    body: &str,
+    link: &str,
+) -> AppResult<()>
 where
     E: Executor<'e, Database = Any>,
 {
@@ -51,7 +58,15 @@ where
 }
 
 /// A notification for the login account of one tenant, if the tenant has one.
-pub async fn notify_tenant<'e, E>(ex: E, org_id: i64, tenant_id: i64, kind: &str, title: &str, body: &str, link: &str) -> AppResult<()>
+pub async fn notify_tenant<'e, E>(
+    ex: E,
+    org_id: i64,
+    tenant_id: i64,
+    kind: &str,
+    title: &str,
+    body: &str,
+    link: &str,
+) -> AppResult<()>
 where
     E: Executor<'e, Database = Any>,
 {

@@ -93,12 +93,22 @@ async fn send(
         .get(header::SET_COOKIE)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.split(';').next().unwrap_or(s).to_string());
-    let raw = resp.into_body().collect().await.unwrap().to_bytes().to_vec();
+    let raw = resp
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec();
     let val = serde_json::from_slice(&raw).unwrap_or(Value::Null);
     (status, sc, val)
 }
 
-async fn send_webhook(app: &Router, payload: Value, sig_override: Option<&str>) -> (StatusCode, Value) {
+async fn send_webhook(
+    app: &Router,
+    payload: Value,
+    sig_override: Option<&str>,
+) -> (StatusCode, Value) {
     let raw = serde_json::to_vec(&payload).unwrap();
     let sig = match sig_override {
         Some(s) => s.to_string(),
@@ -113,7 +123,13 @@ async fn send_webhook(app: &Router, payload: Value, sig_override: Option<&str>) 
         .unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes().to_vec();
+    let bytes = resp
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec();
     let val = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     (status, val)
 }
@@ -158,7 +174,14 @@ async fn full_qris_va_webhook_idempotency_refund_and_isolation() {
     let sari = login(&app, "sari@penyewa.id").await;
 
     // 1. Fetch payment methods
-    let (st, _, methods) = send(&app, Method::GET, "/api/payments/methods", Some(&budi), None).await;
+    let (st, _, methods) = send(
+        &app,
+        Method::GET,
+        "/api/payments/methods",
+        Some(&budi),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(methods["enable_qris"].as_bool(), Some(true));
     assert_eq!(methods["is_sandbox"].as_bool(), Some(true));
@@ -215,11 +238,27 @@ async fn full_qris_va_webhook_idempotency_refund_and_isolation() {
 
     // 4. Tenant isolation: Sari cannot read or cancel Budi's attempt
     assert_eq!(
-        send(&app, Method::GET, &format!("/api/payment-attempts/{qris_id}"), Some(&sari), None).await.0,
+        send(
+            &app,
+            Method::GET,
+            &format!("/api/payment-attempts/{qris_id}"),
+            Some(&sari),
+            None
+        )
+        .await
+        .0,
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        send(&app, Method::POST, &format!("/api/payment-attempts/{qris_id}/cancel"), Some(&sari), None).await.0,
+        send(
+            &app,
+            Method::POST,
+            &format!("/api/payment-attempts/{qris_id}/cancel"),
+            Some(&sari),
+            None
+        )
+        .await
+        .0,
         StatusCode::NOT_FOUND
     );
 
@@ -266,7 +305,10 @@ async fn full_qris_va_webhook_idempotency_refund_and_isolation() {
     assert_eq!(st, StatusCode::OK);
     let va_id = va_att["id"].as_i64().unwrap();
     let va_ref = va_att["provider_reference"].as_str().unwrap().to_string();
-    assert!(va_att["virtual_account_number"].as_str().unwrap().starts_with("39010"));
+    assert!(va_att["virtual_account_number"]
+        .as_str()
+        .unwrap()
+        .starts_with("39010"));
     assert_eq!(va_att["amount"].as_i64(), Some(new_rem));
 
     // Amount mismatch webhook must NOT settle, and must create reconciliation item
@@ -286,7 +328,14 @@ async fn full_qris_va_webhook_idempotency_refund_and_isolation() {
     assert_eq!(mismatch["reconciliation"].as_str(), Some("amount_mismatch"));
 
     // Cancel VA attempt releases reservation, then test late payment after expiry/cancel
-    let (st, _, cancelled) = send(&app, Method::POST, &format!("/api/payment-attempts/{va_id}/cancel"), Some(&budi), None).await;
+    let (st, _, cancelled) = send(
+        &app,
+        Method::POST,
+        &format!("/api/payment-attempts/{va_id}/cancel"),
+        Some(&budi),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(cancelled["status"].as_str(), Some("cancelled"));
 
@@ -304,10 +353,20 @@ async fn full_qris_va_webhook_idempotency_refund_and_isolation() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(late_out["reconciliation"].as_str(), Some("late_payment_after_expiry"));
+    assert_eq!(
+        late_out["reconciliation"].as_str(),
+        Some("late_payment_after_expiry")
+    );
 
     // Budi's invoice is now PAID
-    let (_, _, inv_after) = send(&app, Method::GET, &format!("/api/invoices/{budi_inv}"), Some(&owner), None).await;
+    let (_, _, inv_after) = send(
+        &app,
+        Method::GET,
+        &format!("/api/invoices/{budi_inv}"),
+        Some(&owner),
+        None,
+    )
+    .await;
     assert_eq!(inv_after["invoice"]["state"].as_str(), Some("paid"));
 
     // 9. Owner refund on first QRIS attempt preserves original payment row AND reopens invoice balance
@@ -323,17 +382,26 @@ async fn full_qris_va_webhook_idempotency_refund_and_isolation() {
     assert_eq!(ref_out["status"].as_str(), Some("succeeded"));
     assert_eq!(ref_out["workflow_status"].as_str(), Some("succeeded"));
 
-    let pay_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM payments WHERE payment_attempt_id = $1")
-        .bind(qris_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let pay_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM payments WHERE payment_attempt_id = $1")
+            .bind(qris_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(pay_count, 1);
 
     // Invoice balance is explicitly reopened by 50.000 via invoice_adjustments (refund_reopen)!
-    let (_, _, inv_after_ref) = send(&app, Method::GET, &format!("/api/invoices/{budi_inv}"), Some(&owner), None).await;
+    let (_, _, inv_after_ref) = send(
+        &app,
+        Method::GET,
+        &format!("/api/invoices/{budi_inv}"),
+        Some(&owner),
+        None,
+    )
+    .await;
     assert_eq!(
-        inv_after_ref["invoice"]["total"].as_i64().unwrap() - inv_after_ref["invoice"]["paid"].as_i64().unwrap(),
+        inv_after_ref["invoice"]["total"].as_i64().unwrap()
+            - inv_after_ref["invoice"]["paid"].as_i64().unwrap(),
         50_000
     );
 
@@ -362,10 +430,24 @@ async fn full_qris_va_webhook_idempotency_refund_and_isolation() {
             Some(json!({ "payment_method": "qris" })),
         )
     );
-    let oks = [r1.0, r2.0].iter().filter(|s| **s == StatusCode::OK).count();
-    let conflicts = [r1.0, r2.0].iter().filter(|s| **s == StatusCode::CONFLICT).count();
-    assert_eq!(oks, 1, "expected exactly 1 OK, got {:?} and {:?}", r1.0, r2.0);
-    assert_eq!(conflicts, 1, "expected exactly 1 Conflict, got {:?} and {:?}", r1.0, r2.0);
+    let oks = [r1.0, r2.0]
+        .iter()
+        .filter(|s| **s == StatusCode::OK)
+        .count();
+    let conflicts = [r1.0, r2.0]
+        .iter()
+        .filter(|s| **s == StatusCode::CONFLICT)
+        .count();
+    assert_eq!(
+        oks, 1,
+        "expected exactly 1 OK, got {:?} and {:?}",
+        r1.0, r2.0
+    );
+    assert_eq!(
+        conflicts, 1,
+        "expected exactly 1 Conflict, got {:?} and {:?}",
+        r1.0, r2.0
+    );
 
     // Concurrency test: 2 simultaneous identical webhooks for Sari's attempt -> only 1 payment row!
     let winner = if r1.0 == StatusCode::OK { r1.2 } else { r2.2 };
@@ -379,15 +461,19 @@ async fn full_qris_va_webhook_idempotency_refund_and_isolation() {
         "amount": sari_amt,
         "currency": "IDR"
     });
-    let (w1, w2) = tokio::join!(send_webhook(&app, ev.clone(), None), send_webhook(&app, ev, None));
+    let (w1, w2) = tokio::join!(
+        send_webhook(&app, ev.clone(), None),
+        send_webhook(&app, ev, None)
+    );
     assert_eq!(w1.0, StatusCode::OK);
     assert_eq!(w2.0, StatusCode::OK);
 
-    let sari_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM payments WHERE payment_attempt_id = $1")
-        .bind(sari_att_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let sari_rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM payments WHERE payment_attempt_id = $1")
+            .bind(sari_att_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(sari_rows, 1);
 
     let _ = std::fs::remove_dir_all(&tmp);

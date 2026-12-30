@@ -36,12 +36,11 @@ fn resolve_range(p: &ReportParams) -> (String, String) {
         .filter(|s| time::parse_date(s).is_some())
         .map(String::from)
         .unwrap_or(default_from);
-    let to = p
-        .to
-        .as_deref()
-        .filter(|s| time::parse_date(s).is_some())
-        .map(String::from)
-        .unwrap_or(default_to);
+    let to =
+        p.to.as_deref()
+            .filter(|s| time::parse_date(s).is_some())
+            .map(String::from)
+            .unwrap_or(default_to);
     (from, to)
 }
 
@@ -69,7 +68,11 @@ pub async fn summary(
          WHERE pay.organization_id = ",
     );
     inc_q.bind_i(user.org_id);
-    inc_q.push(&format!(" AND pay.voided_at IS NULL{pay_f} AND pay.paid_at >= ")).bind_s(&from);
+    inc_q
+        .push(&format!(
+            " AND pay.voided_at IS NULL{pay_f} AND pay.paid_at >= "
+        ))
+        .bind_s(&from);
     inc_q.push(" AND pay.paid_at <= ").bind_s(&to);
     if let Some(pid) = p.property_id {
         inc_q.push(" AND i.property_id = ").bind_i(pid);
@@ -83,7 +86,11 @@ pub async fn summary(
          WHERE pay.organization_id = ",
     );
     ytd_q.bind_i(user.org_id);
-    ytd_q.push(&format!(" AND pay.voided_at IS NULL{pay_f} AND pay.paid_at >= ")).bind_s(&ytd_from);
+    ytd_q
+        .push(&format!(
+            " AND pay.voided_at IS NULL{pay_f} AND pay.paid_at >= "
+        ))
+        .bind_s(&ytd_from);
     ytd_q.push(" AND pay.paid_at <= ").bind_s(&today_s);
     if let Some(pid) = p.property_id {
         ytd_q.push(" AND i.property_id = ").bind_i(pid);
@@ -109,8 +116,10 @@ pub async fn summary(
          COALESCE(CAST(SUM(CASE WHEN due_date < ",
     );
     out_q.bind_s(&today_s);
-    out_q.push(" AND total > paid THEN total - paid ELSE 0 END) AS BIGINT), 0), \
-         COALESCE(CAST(SUM(CASE WHEN due_date < ");
+    out_q.push(
+        " AND total > paid THEN total - paid ELSE 0 END) AS BIGINT), 0), \
+         COALESCE(CAST(SUM(CASE WHEN due_date < ",
+    );
     out_q.bind_s(&today_s);
     out_q.push(&format!(
         " AND total > paid THEN 1 ELSE 0 END) AS BIGINT), 0) \
@@ -130,8 +139,12 @@ pub async fn summary(
 
     // Monthly income + expense series within range
     let mut monthly_map: BTreeMap<String, (i64, i64, i64)> = BTreeMap::new();
-    let start_p = time::parse_date(&from).map(Period::of).unwrap_or_else(Period::current);
-    let end_p = time::parse_date(&to).map(Period::of).unwrap_or_else(Period::current);
+    let start_p = time::parse_date(&from)
+        .map(Period::of)
+        .unwrap_or_else(Period::current);
+    let end_p = time::parse_date(&to)
+        .map(Period::of)
+        .unwrap_or_else(Period::current);
     let mut cursor = start_p;
     for _ in 0..24 {
         if cursor > end_p {
@@ -147,7 +160,11 @@ pub async fn summary(
          WHERE pay.organization_id = ",
     );
     m_pay_q.bind_i(user.org_id);
-    m_pay_q.push(&format!(" AND pay.voided_at IS NULL{pay_f} AND pay.paid_at >= ")).bind_s(&from);
+    m_pay_q
+        .push(&format!(
+            " AND pay.voided_at IS NULL{pay_f} AND pay.paid_at >= "
+        ))
+        .bind_s(&from);
     m_pay_q.push(" AND pay.paid_at <= ").bind_s(&to);
     if let Some(pid) = p.property_id {
         m_pay_q.push(" AND i.property_id = ").bind_i(pid);
@@ -162,7 +179,9 @@ pub async fn summary(
         "SELECT period, COALESCE(CAST(SUM(total) AS BIGINT), 0) FROM invoices WHERE organization_id = ",
     );
     m_bill_q.bind_i(user.org_id);
-    m_bill_q.push(" AND status IN ('issued', 'carried') AND period >= ").bind_s(start_p.to_string());
+    m_bill_q
+        .push(" AND status IN ('issued', 'carried') AND period >= ")
+        .bind_s(start_p.to_string());
     m_bill_q.push(" AND period <= ").bind_s(end_p.to_string());
     if let Some(pid) = p.property_id {
         m_bill_q.push(" AND property_id = ").bind_i(pid);
@@ -193,7 +212,12 @@ pub async fn summary(
         .map(|(ym, (collected, billed, expenses))| {
             let per = Period::parse(&ym);
             let short = per
-                .map(|x| time::month_name(x.month).chars().take(3).collect::<String>())
+                .map(|x| {
+                    time::month_name(x.month)
+                        .chars()
+                        .take(3)
+                        .collect::<String>()
+                })
                 .unwrap_or_else(|| ym.clone());
             let full = per.map(|x| x.label()).unwrap_or_else(|| ym.clone());
             json!({
@@ -215,7 +239,11 @@ pub async fn summary(
          WHERE pay.organization_id = ",
     );
     method_q.bind_i(user.org_id);
-    method_q.push(&format!(" AND pay.voided_at IS NULL{pay_f} AND pay.paid_at >= ")).bind_s(&from);
+    method_q
+        .push(&format!(
+            " AND pay.voided_at IS NULL{pay_f} AND pay.paid_at >= "
+        ))
+        .bind_s(&from);
     method_q.push(" AND pay.paid_at <= ").bind_s(&to);
     if let Some(pid) = p.property_id {
         method_q.push(" AND i.property_id = ").bind_i(pid);
@@ -224,7 +252,9 @@ pub async fn summary(
     let method_rows: Vec<(String, i64, i64)> = method_q.query_as().fetch_all(&st.db).await?;
     let by_method: Vec<Value> = method_rows
         .into_iter()
-        .map(|(method, count, amount)| json!({ "method": method, "count": count, "amount": amount }))
+        .map(
+            |(method, count, amount)| json!({ "method": method, "count": count, "amount": amount }),
+        )
         .collect();
 
     // Expense category breakdown
@@ -260,10 +290,15 @@ pub async fn summary(
         occ_q.push(" AND p.id = ").bind_i(pid);
     }
     occ_q.push(" ORDER BY p.name");
-    let occ_rows: Vec<(i64, String, i64, i64, i64, i64)> = occ_q.query_as().fetch_all(&st.db).await?;
+    let occ_rows: Vec<(i64, String, i64, i64, i64, i64)> =
+        occ_q.query_as().fetch_all(&st.db).await?;
     let total_rooms: i64 = occ_rows.iter().map(|r| r.2).sum();
     let total_occ: i64 = occ_rows.iter().map(|r| r.3).sum();
-    let rate_pct = if total_rooms > 0 { (total_occ * 100) / total_rooms } else { 0 };
+    let rate_pct = if total_rooms > 0 {
+        (total_occ * 100) / total_rooms
+    } else {
+        0
+    };
     let occ_properties: Vec<Value> = occ_rows
         .into_iter()
         .map(|(id, name, tot, occ, avail, maint)| {
@@ -307,12 +342,15 @@ pub async fn summary(
     th_q.push(" AND t.archived_at IS NULL");
     if let Some(pid) = p.property_id {
         th_q.push(" AND (p.id = ").bind_i(pid);
-        th_q.push(" OR EXISTS (SELECT 1 FROM invoices ii WHERE ii.tenant_id = t.id AND ii.property_id = ").bind_i(pid);
+        th_q.push(
+            " OR EXISTS (SELECT 1 FROM invoices ii WHERE ii.tenant_id = t.id AND ii.property_id = ",
+        )
+        .bind_i(pid);
         th_q.push("))");
     }
     th_q.push(" ORDER BY t.name");
-    let th_rows: Vec<(i64, String, String, String, i64, i64, Option<String>)> =
-        th_q.query_as().fetch_all(&st.db).await?;
+    type TenantHistoryRow = (i64, String, String, String, i64, i64, Option<String>);
+    let th_rows: Vec<TenantHistoryRow> = th_q.query_as().fetch_all(&st.db).await?;
     let tenant_history: Vec<Value> = th_rows
         .into_iter()
         .map(|(id, name, room, prop, billed, paid, last_paid)| {
@@ -343,13 +381,21 @@ pub async fn summary(
          WHERE pay.organization_id = ",
     );
     on_q.bind_i(user.org_id);
-    on_q.push(" AND pay.voided_at IS NULL AND pay.paid_at >= ").bind_s(&from);
+    on_q.push(" AND pay.voided_at IS NULL AND pay.paid_at >= ")
+        .bind_s(&from);
     on_q.push(" AND pay.paid_at <= ").bind_s(&to);
     if let Some(pid) = p.property_id {
         on_q.push(" AND i.property_id = ").bind_i(pid);
     }
-    let (qris_income, va_income, manual_income, gross_online, fees_online, net_online, sandbox_test_total): (i64, i64, i64, i64, i64, i64, i64) =
-        on_q.query_as().fetch_one(&st.db).await?;
+    let (
+        qris_income,
+        va_income,
+        manual_income,
+        gross_online,
+        fees_online,
+        net_online,
+        sandbox_test_total,
+    ): (i64, i64, i64, i64, i64, i64, i64) = on_q.query_as().fetch_one(&st.db).await?;
 
     let pay_p_f = crate::billing::env_filter("p", is_prod);
     let refunds_total: i64 = sqlx::query_scalar(&format!(
@@ -436,11 +482,12 @@ pub async fn summary(
 fn csv_cell(s: &str) -> String {
     let needs = s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r');
     // Guard against spreadsheet formula injection on untrusted text cells.
-    let safe = if matches!(s.chars().next(), Some('=' | '+' | '-' | '@')) && s.parse::<i64>().is_err() {
-        format!("'{s}")
-    } else {
-        s.to_string()
-    };
+    let safe =
+        if matches!(s.chars().next(), Some('=' | '+' | '-' | '@')) && s.parse::<i64>().is_err() {
+            format!("'{s}")
+        } else {
+            s.to_string()
+        };
     if needs {
         format!("\"{}\"", safe.replace('"', "\"\""))
     } else {
@@ -449,7 +496,11 @@ fn csv_cell(s: &str) -> String {
 }
 
 fn csv_row(cols: &[String]) -> String {
-    let mut line = cols.iter().map(|c| csv_cell(c)).collect::<Vec<_>>().join(",");
+    let mut line = cols
+        .iter()
+        .map(|c| csv_cell(c))
+        .collect::<Vec<_>>()
+        .join(",");
     line.push_str("\r\n");
     line
 }
@@ -471,9 +522,18 @@ pub async fn export(
     match kind.as_str() {
         "invoices" => {
             out.push_str(&csv_row(&[
-                "Nomor".into(), "Periode".into(), "Penyewa".into(), "Properti".into(),
-                "Kamar".into(), "Jatuh Tempo".into(), "Status".into(),
-                "Subtotal".into(), "Diskon".into(), "Total".into(), "Terbayar".into(), "Sisa".into(),
+                "Nomor".into(),
+                "Periode".into(),
+                "Penyewa".into(),
+                "Properti".into(),
+                "Kamar".into(),
+                "Jatuh Tempo".into(),
+                "Status".into(),
+                "Subtotal".into(),
+                "Diskon".into(),
+                "Total".into(),
+                "Terbayar".into(),
+                "Sisa".into(),
             ]));
             let mut q = Qb::new(&format!(
                 "SELECT number, period, tenant_name, property_name, room_number, due_date, status, \
@@ -487,21 +547,54 @@ pub async fn export(
                 q.push(" AND i.property_id = ").bind_i(pid);
             }
             q.push(" ORDER BY i.period DESC, i.number DESC");
-            let rows: Vec<(String, String, String, String, String, String, String, i64, i64, i64, i64)> =
-                q.query_as().fetch_all(&st.db).await?;
+            type ExportInvoiceRow = (
+                String,
+                String,
+                String,
+                String,
+                String,
+                String,
+                String,
+                i64,
+                i64,
+                i64,
+                i64,
+            );
+            let rows: Vec<ExportInvoiceRow> = q.query_as().fetch_all(&st.db).await?;
             for r in rows {
-                let rem = if r.6 == "issued" { (r.9 - r.10).max(0) } else { 0 };
+                let rem = if r.6 == "issued" {
+                    (r.9 - r.10).max(0)
+                } else {
+                    0
+                };
                 out.push_str(&csv_row(&[
-                    r.0, r.1, r.2, r.3, r.4, r.5, r.6,
-                    r.7.to_string(), r.8.to_string(), r.9.to_string(), r.10.to_string(), rem.to_string(),
+                    r.0,
+                    r.1,
+                    r.2,
+                    r.3,
+                    r.4,
+                    r.5,
+                    r.6,
+                    r.7.to_string(),
+                    r.8.to_string(),
+                    r.9.to_string(),
+                    r.10.to_string(),
+                    rem.to_string(),
                 ]));
             }
         }
         "payments" => {
             out.push_str(&csv_row(&[
-                "Kuitansi".into(), "Tanggal".into(), "Nomor Tagihan".into(), "Penyewa".into(),
-                "Properti".into(), "Kamar".into(), "Metode".into(), "Referensi".into(),
-                "Nominal".into(), "Status".into(),
+                "Kuitansi".into(),
+                "Tanggal".into(),
+                "Nomor Tagihan".into(),
+                "Penyewa".into(),
+                "Properti".into(),
+                "Kamar".into(),
+                "Metode".into(),
+                "Referensi".into(),
+                "Nominal".into(),
+                "Status".into(),
             ]));
             let mut q = Qb::new(
                 "SELECT pay.receipt_number, pay.paid_at, i.number, i.tenant_name, i.property_name, \
@@ -510,24 +603,49 @@ pub async fn export(
                  FROM payments pay JOIN invoices i ON i.id = pay.invoice_id WHERE pay.organization_id = ",
             );
             q.bind_i(user.org_id);
-            q.push(&format!("{pay_f} AND pay.paid_at >= ")).bind_s(&from);
+            q.push(&format!("{pay_f} AND pay.paid_at >= "))
+                .bind_s(&from);
             q.push(" AND pay.paid_at <= ").bind_s(&to);
             if let Some(pid) = p.property_id {
                 q.push(" AND i.property_id = ").bind_i(pid);
             }
             q.push(" ORDER BY pay.paid_at DESC, pay.id DESC");
-            let rows: Vec<(String, String, String, String, String, String, String, String, i64, String)> =
-                q.query_as().fetch_all(&st.db).await?;
+            type ExportPaymentRow = (
+                String,
+                String,
+                String,
+                String,
+                String,
+                String,
+                String,
+                String,
+                i64,
+                String,
+            );
+            let rows: Vec<ExportPaymentRow> = q.query_as().fetch_all(&st.db).await?;
             for r in rows {
                 out.push_str(&csv_row(&[
-                    r.0, r.1, r.2, r.3, r.4, r.5, r.6, r.7, r.8.to_string(), r.9,
+                    r.0,
+                    r.1,
+                    r.2,
+                    r.3,
+                    r.4,
+                    r.5,
+                    r.6,
+                    r.7,
+                    r.8.to_string(),
+                    r.9,
                 ]));
             }
         }
         "expenses" => {
             out.push_str(&csv_row(&[
-                "Tanggal".into(), "Properti".into(), "Kategori".into(),
-                "Keterangan".into(), "Nominal".into(), "Catatan".into(),
+                "Tanggal".into(),
+                "Properti".into(),
+                "Kategori".into(),
+                "Keterangan".into(),
+                "Nominal".into(),
+                "Catatan".into(),
             ]));
             let mut q = Qb::new(
                 "SELECT e.spent_at, COALESCE(p.name, 'Umum'), e.category, e.description, e.amount, COALESCE(e.notes, '') \
@@ -548,10 +666,17 @@ pub async fn export(
         }
         "tenants" => {
             out.push_str(&csv_row(&[
-                "Nama".into(), "Telepon".into(), "Email".into(), "Properti".into(),
-                "Kamar".into(), "Tanggal Masuk".into(), "Sewa Bulanan".into(), "Tunggakan".into(),
+                "Nama".into(),
+                "Telepon".into(),
+                "Email".into(),
+                "Properti".into(),
+                "Kamar".into(),
+                "Tanggal Masuk".into(),
+                "Sewa Bulanan".into(),
+                "Tunggakan".into(),
             ]));
-            let rows: Vec<(String, String, String, String, String, String, i64, i64)> = sqlx::query_as(&format!(
+            type ExportTenantRow = (String, String, String, String, String, String, i64, i64);
+            let rows: Vec<ExportTenantRow> = sqlx::query_as(&format!(
                 "SELECT t.name, COALESCE(t.phone, ''), COALESCE(t.email, ''), COALESCE(p.name, ''), \
                  COALESCE(r.number, ''), COALESCE(a.start_date, ''), COALESCE(a.rent_amount, 0), \
                  COALESCE((SELECT CAST(SUM({eff_total} - {paid_sum}) AS BIGINT) \
@@ -567,15 +692,26 @@ pub async fn export(
             .await?;
             for r in rows {
                 out.push_str(&csv_row(&[
-                    r.0, r.1, r.2, r.3, r.4, r.5, r.6.to_string(), r.7.to_string(),
+                    r.0,
+                    r.1,
+                    r.2,
+                    r.3,
+                    r.4,
+                    r.5,
+                    r.6.to_string(),
+                    r.7.to_string(),
                 ]));
             }
         }
         "monthly" => {
             let sum = summary(State(st), user, Query(p)).await?.0;
             out.push_str(&csv_row(&[
-                "Periode".into(), "Label".into(), "Tertagih".into(),
-                "Terkumpul".into(), "Pengeluaran".into(), "Bersih".into(),
+                "Periode".into(),
+                "Label".into(),
+                "Tertagih".into(),
+                "Terkumpul".into(),
+                "Pengeluaran".into(),
+                "Bersih".into(),
             ]));
             if let Some(arr) = sum.get("monthly_income").and_then(|v| v.as_array()) {
                 for row in arr {
@@ -598,7 +734,10 @@ pub async fn export(
         StatusCode::OK,
         [
             (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
-            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{filename}\"")),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{filename}\""),
+            ),
         ],
         out,
     )

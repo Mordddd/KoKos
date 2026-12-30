@@ -124,11 +124,18 @@ pub fn session_cookie(token: &str, days: i64, secure: bool) -> String {
 }
 
 pub fn clear_cookie(secure: bool) -> String {
-    format!("{COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{}", if secure { "; Secure" } else { "" })
+    format!(
+        "{COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{}",
+        if secure { "; Secure" } else { "" }
+    )
 }
 
 pub fn token_from_parts(parts: &Parts) -> Option<String> {
-    let header = parts.headers.get(axum::http::header::COOKIE)?.to_str().ok()?;
+    let header = parts
+        .headers
+        .get(axum::http::header::COOKIE)?
+        .to_str()
+        .ok()?;
     header.split(';').find_map(|c| {
         let (k, v) = c.trim().split_once('=')?;
         (k == COOKIE && !v.is_empty()).then(|| v.to_string())
@@ -149,7 +156,10 @@ struct SessionRow {
 impl FromRequestParts<AppState> for CurrentUser {
     type Rejection = AppError;
 
-    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
         let token = token_from_parts(parts).ok_or(AppError::Unauthorized)?;
         let row: Option<SessionRow> = sqlx::query_as(
             "SELECT u.id, u.organization_id, u.name, u.email, u.role, u.tenant_id, s.expires_at \

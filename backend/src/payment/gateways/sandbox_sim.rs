@@ -254,14 +254,14 @@ impl PaymentProvider for SandboxSimGateway {
         let status_str = data["status"]
             .as_str()
             .ok_or_else(|| PaymentError::InvalidWebhook("status wajib diisi".into()))?;
-        let status = AttemptStatus::parse(status_str)
-            .ok_or_else(|| PaymentError::InvalidWebhook(format!("status tidak dikenal: {status_str}")))?;
+        let status = AttemptStatus::parse(status_str).ok_or_else(|| {
+            PaymentError::InvalidWebhook(format!("status tidak dikenal: {status_str}"))
+        })?;
         let currency = data["currency"].as_str().unwrap_or("IDR").to_uppercase();
         let amount = match &data["amount"] {
-            Value::Number(n) => n
-                .as_i64()
-                .filter(|v| *v > 0)
-                .ok_or_else(|| PaymentError::InvalidAmount("nominal harus bilangan bulat positif".into()))?,
+            Value::Number(n) => n.as_i64().filter(|v| *v > 0).ok_or_else(|| {
+                PaymentError::InvalidAmount("nominal harus bilangan bulat positif".into())
+            })?,
             Value::String(s) => parse_rupiah_decimal(s)?,
             _ => return Err(PaymentError::InvalidWebhook("amount wajib diisi".into())),
         };

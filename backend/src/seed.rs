@@ -19,7 +19,10 @@ const SAMPLE_PNG: &[u8] = &[
     0x44, 0xAE, 0x42, 0x60, 0x82,
 ];
 
-pub async fn seed_if_empty(db: &Db, upload_dir: &Path) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+pub async fn seed_if_empty(
+    db: &Db,
+    upload_dir: &Path,
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM organizations")
         .fetch_one(db)
         .await?;
@@ -106,14 +109,62 @@ pub async fn seed_if_empty(db: &Db, upload_dir: &Path) -> Result<bool, Box<dyn s
 
     // 8 rooms in Putra, 6 rooms in Putri
     let putra_specs = [
-        ("A1", 1, 1_350_000i64, "occupied", "AC, Kamar mandi dalam, Kasur queen, Meja belajar, WiFi"),
-        ("A2", 1, 1_350_000, "occupied", "AC, Kamar mandi dalam, Kasur single, Lemari, WiFi"),
-        ("A3", 1, 1_200_000, "occupied", "Kipas angin, Kamar mandi dalam, Meja belajar, WiFi"),
-        ("A4", 1, 1_200_000, "available", "Kipas angin, Kamar mandi dalam, Lemari, WiFi"),
-        ("B1", 2, 1_500_000, "occupied", "AC, Kamar mandi dalam, Balkon, Kasur queen, WiFi"),
-        ("B2", 2, 1_500_000, "occupied", "AC, Kamar mandi dalam, Balkon, Meja belajar, WiFi"),
-        ("B3", 2, 1_400_000, "occupied", "AC, Kamar mandi dalam, Kasur single, Lemari, WiFi"),
-        ("B4", 2, 1_400_000, "maintenance", "AC, Kamar mandi dalam, Kasur single, WiFi"),
+        (
+            "A1",
+            1,
+            1_350_000i64,
+            "occupied",
+            "AC, Kamar mandi dalam, Kasur queen, Meja belajar, WiFi",
+        ),
+        (
+            "A2",
+            1,
+            1_350_000,
+            "occupied",
+            "AC, Kamar mandi dalam, Kasur single, Lemari, WiFi",
+        ),
+        (
+            "A3",
+            1,
+            1_200_000,
+            "occupied",
+            "Kipas angin, Kamar mandi dalam, Meja belajar, WiFi",
+        ),
+        (
+            "A4",
+            1,
+            1_200_000,
+            "available",
+            "Kipas angin, Kamar mandi dalam, Lemari, WiFi",
+        ),
+        (
+            "B1",
+            2,
+            1_500_000,
+            "occupied",
+            "AC, Kamar mandi dalam, Balkon, Kasur queen, WiFi",
+        ),
+        (
+            "B2",
+            2,
+            1_500_000,
+            "occupied",
+            "AC, Kamar mandi dalam, Balkon, Meja belajar, WiFi",
+        ),
+        (
+            "B3",
+            2,
+            1_400_000,
+            "occupied",
+            "AC, Kamar mandi dalam, Kasur single, Lemari, WiFi",
+        ),
+        (
+            "B4",
+            2,
+            1_400_000,
+            "maintenance",
+            "AC, Kamar mandi dalam, Kasur single, WiFi",
+        ),
     ];
     let mut putra_rooms = vec![];
     for (num, floor, rent, status, fac) in putra_specs {
@@ -134,12 +185,48 @@ pub async fn seed_if_empty(db: &Db, upload_dir: &Path) -> Result<bool, Box<dyn s
     }
 
     let putri_specs = [
-        ("C1", 1, 1_450_000i64, "occupied", "AC, Kamar mandi dalam, Kasur queen, WiFi"),
-        ("C2", 1, 1_450_000, "occupied", "AC, Kamar mandi dalam, Meja rias, WiFi"),
-        ("C3", 1, 1_300_000, "available", "Kipas angin, Kamar mandi dalam, Lemari, WiFi"),
-        ("D1", 2, 1_600_000, "occupied", "AC, Water heater, Balkon, Kasur queen, WiFi"),
-        ("D2", 2, 1_550_000, "occupied", "AC, Kamar mandi dalam, Balkon, WiFi"),
-        ("D3", 2, 1_550_000, "available", "AC, Kamar mandi dalam, Lemari besar, WiFi"),
+        (
+            "C1",
+            1,
+            1_450_000i64,
+            "occupied",
+            "AC, Kamar mandi dalam, Kasur queen, WiFi",
+        ),
+        (
+            "C2",
+            1,
+            1_450_000,
+            "occupied",
+            "AC, Kamar mandi dalam, Meja rias, WiFi",
+        ),
+        (
+            "C3",
+            1,
+            1_300_000,
+            "available",
+            "Kipas angin, Kamar mandi dalam, Lemari, WiFi",
+        ),
+        (
+            "D1",
+            2,
+            1_600_000,
+            "occupied",
+            "AC, Water heater, Balkon, Kasur queen, WiFi",
+        ),
+        (
+            "D2",
+            2,
+            1_550_000,
+            "occupied",
+            "AC, Kamar mandi dalam, Balkon, WiFi",
+        ),
+        (
+            "D3",
+            2,
+            1_550_000,
+            "available",
+            "AC, Kamar mandi dalam, Lemari besar, WiFi",
+        ),
     ];
     let mut putri_rooms = vec![];
     for (num, floor, rent, status, fac) in putri_specs {
@@ -159,21 +246,163 @@ pub async fn seed_if_empty(db: &Db, upload_dir: &Path) -> Result<bool, Box<dyn s
         putri_rooms.push((rid, num, rent));
     }
 
+    type SeedTenantSpec<'a> = (
+        &'a str,
+        &'a str,
+        &'a str,
+        &'a str,
+        i64,
+        &'a str,
+        i64,
+        i64,
+        &'a str,
+        bool,
+        Option<&'a str>,
+    );
     // 10 active tenants (6 Putra + 4 Putri)
-    let tenant_specs: Vec<(&str, &str, &str, &str, i64, &str, i64, i64, &str, bool, Option<&str>)> = vec![
-        ("Budi Santoso", "081234567801", "budi@penyewa.id", "Mahasiswa S2", prop_putra, "A1", putra_rooms[0].0, putra_rooms[0].2, "Kos Cendana Putra", true, Some("budi@penyewa.id")),
-        ("Dimas Pratama", "081234567802", "dimas@mail.id", "Software Engineer", prop_putra, "A2", putra_rooms[1].0, putra_rooms[1].2, "Kos Cendana Putra", false, None),
-        ("Fajar Nugroho", "081234567803", "fajar@mail.id", "Desainer Grafis", prop_putra, "A3", putra_rooms[2].0, putra_rooms[2].2, "Kos Cendana Putra", false, None),
-        ("Bagas Saputra", "081234567804", "bagas@mail.id", "Mahasiswa S1", prop_putra, "B1", putra_rooms[4].0, putra_rooms[4].2, "Kos Cendana Putra", false, None),
-        ("Rizky Ramadhan", "081234567805", "rizky@mail.id", "Akuntan", prop_putra, "B2", putra_rooms[5].0, putra_rooms[5].2, "Kos Cendana Putra", false, None),
-        ("Arif Hidayat", "081234567806", "arif@mail.id", "Teknisi Jaringan", prop_putra, "B3", putra_rooms[6].0, putra_rooms[6].2, "Kos Cendana Putra", false, None),
-        ("Sari Wulandari", "081345678901", "sari@penyewa.id", "Mahasiswi Kedokteran", prop_putri, "C1", putri_rooms[0].0, putri_rooms[0].2, "Kos Cendana Putri", true, Some("sari@penyewa.id")),
-        ("Nadia Putri", "081345678902", "nadia@mail.id", "Apoteker", prop_putri, "C2", putri_rooms[1].0, putri_rooms[1].2, "Kos Cendana Putri", false, None),
-        ("Dewi Lestari", "081345678903", "dewi@mail.id", "Analis Data", prop_putri, "D1", putri_rooms[3].0, putri_rooms[3].2, "Kos Cendana Putri", false, None),
-        ("Intan Permata", "081345678904", "intan@mail.id", "Arsitek", prop_putri, "D2", putri_rooms[4].0, putri_rooms[4].2, "Kos Cendana Putri", false, None),
+    let tenant_specs: Vec<SeedTenantSpec<'_>> = vec![
+        (
+            "Budi Santoso",
+            "081234567801",
+            "budi@penyewa.id",
+            "Mahasiswa S2",
+            prop_putra,
+            "A1",
+            putra_rooms[0].0,
+            putra_rooms[0].2,
+            "Kos Cendana Putra",
+            true,
+            Some("budi@penyewa.id"),
+        ),
+        (
+            "Dimas Pratama",
+            "081234567802",
+            "dimas@mail.id",
+            "Software Engineer",
+            prop_putra,
+            "A2",
+            putra_rooms[1].0,
+            putra_rooms[1].2,
+            "Kos Cendana Putra",
+            false,
+            None,
+        ),
+        (
+            "Fajar Nugroho",
+            "081234567803",
+            "fajar@mail.id",
+            "Desainer Grafis",
+            prop_putra,
+            "A3",
+            putra_rooms[2].0,
+            putra_rooms[2].2,
+            "Kos Cendana Putra",
+            false,
+            None,
+        ),
+        (
+            "Bagas Saputra",
+            "081234567804",
+            "bagas@mail.id",
+            "Mahasiswa S1",
+            prop_putra,
+            "B1",
+            putra_rooms[4].0,
+            putra_rooms[4].2,
+            "Kos Cendana Putra",
+            false,
+            None,
+        ),
+        (
+            "Rizky Ramadhan",
+            "081234567805",
+            "rizky@mail.id",
+            "Akuntan",
+            prop_putra,
+            "B2",
+            putra_rooms[5].0,
+            putra_rooms[5].2,
+            "Kos Cendana Putra",
+            false,
+            None,
+        ),
+        (
+            "Arif Hidayat",
+            "081234567806",
+            "arif@mail.id",
+            "Teknisi Jaringan",
+            prop_putra,
+            "B3",
+            putra_rooms[6].0,
+            putra_rooms[6].2,
+            "Kos Cendana Putra",
+            false,
+            None,
+        ),
+        (
+            "Sari Wulandari",
+            "081345678901",
+            "sari@penyewa.id",
+            "Mahasiswi Kedokteran",
+            prop_putri,
+            "C1",
+            putri_rooms[0].0,
+            putri_rooms[0].2,
+            "Kos Cendana Putri",
+            true,
+            Some("sari@penyewa.id"),
+        ),
+        (
+            "Nadia Putri",
+            "081345678902",
+            "nadia@mail.id",
+            "Apoteker",
+            prop_putri,
+            "C2",
+            putri_rooms[1].0,
+            putri_rooms[1].2,
+            "Kos Cendana Putri",
+            false,
+            None,
+        ),
+        (
+            "Dewi Lestari",
+            "081345678903",
+            "dewi@mail.id",
+            "Analis Data",
+            prop_putri,
+            "D1",
+            putri_rooms[3].0,
+            putri_rooms[3].2,
+            "Kos Cendana Putri",
+            false,
+            None,
+        ),
+        (
+            "Intan Permata",
+            "081345678904",
+            "intan@mail.id",
+            "Arsitek",
+            prop_putri,
+            "D2",
+            putri_rooms[4].0,
+            putri_rooms[4].2,
+            "Kos Cendana Putri",
+            false,
+            None,
+        ),
     ];
 
-    let start_date = cur.prev().prev().prev().prev().prev().prev().first_day().format("%Y-%m-%d").to_string();
+    let start_date = cur
+        .prev()
+        .prev()
+        .prev()
+        .prev()
+        .prev()
+        .prev()
+        .first_day()
+        .format("%Y-%m-%d")
+        .to_string();
     let mut tenants = vec![];
     for (idx, t) in tenant_specs.iter().enumerate() {
         let tid: i64 = sqlx::query_scalar(
@@ -287,23 +516,47 @@ pub async fn seed_if_empty(db: &Db, upload_dir: &Path) -> Result<bool, Box<dyn s
             } else {
                 match ti {
                     // Budi Santoso: partial payment with a pending proof uploaded
-                    0 => ("issued", "partial", per.day(28).format("%Y-%m-%d").to_string()),
+                    0 => (
+                        "issued",
+                        "partial",
+                        per.day(28).format("%Y-%m-%d").to_string(),
+                    ),
                     // Dimas: paid
                     1 => ("issued", "full", due_date.clone()),
                     // Fajar: overdue
-                    2 => ("issued", "none", cur.prev().day(25).format("%Y-%m-%d").to_string()),
+                    2 => (
+                        "issued",
+                        "none",
+                        cur.prev().day(25).format("%Y-%m-%d").to_string(),
+                    ),
                     // Bagas: paid
                     3 => ("issued", "full", due_date.clone()),
                     // Rizky: upcoming unpaid
-                    4 => ("issued", "none", (time::today() + chrono::Duration::days(3)).format("%Y-%m-%d").to_string()),
+                    4 => (
+                        "issued",
+                        "none",
+                        (time::today() + chrono::Duration::days(3))
+                            .format("%Y-%m-%d")
+                            .to_string(),
+                    ),
                     // Arif: draft
                     5 => ("draft", "none", due_date.clone()),
                     // Sari Wulandari: unpaid upcoming
-                    6 => ("issued", "none", (time::today() + chrono::Duration::days(4)).format("%Y-%m-%d").to_string()),
+                    6 => (
+                        "issued",
+                        "none",
+                        (time::today() + chrono::Duration::days(4))
+                            .format("%Y-%m-%d")
+                            .to_string(),
+                    ),
                     // Nadia: paid
                     7 => ("issued", "full", due_date.clone()),
                     // Dewi: overdue partial
-                    8 => ("issued", "partial", cur.prev().day(22).format("%Y-%m-%d").to_string()),
+                    8 => (
+                        "issued",
+                        "partial",
+                        cur.prev().day(22).format("%Y-%m-%d").to_string(),
+                    ),
                     // Intan: paid
                     _ => ("issued", "full", due_date.clone()),
                 }
@@ -393,7 +646,9 @@ pub async fn seed_if_empty(db: &Db, upload_dir: &Path) -> Result<bool, Box<dyn s
                 let pay_day = if is_current {
                     time::today().format("%Y-%m-%d").to_string()
                 } else {
-                    per.day((4 + (ti as u32 % 6)).min(28)).format("%Y-%m-%d").to_string()
+                    per.day((4 + (ti as u32 % 6)).min(28))
+                        .format("%Y-%m-%d")
+                        .to_string()
                 };
                 let pay_p = time::parse_date(&pay_day).map(Period::of).unwrap_or(*per);
                 let ks = kwt_seqs.entry(pay_p.compact()).or_insert(0);
@@ -505,10 +760,34 @@ pub async fn seed_if_empty(db: &Db, upload_dir: &Path) -> Result<bool, Box<dyn s
     // Expenses across the last 6 months
     for (pi, per) in periods.iter().enumerate() {
         let expenses = [
-            (Some(prop_putra), "electricity", "Token listrik area umum Putra", 420_000i64, 5u32),
-            (Some(prop_putra), "internet", "Langganan IndiHome Putra 100 Mbps", 385_000, 8),
-            (Some(prop_putri), "internet", "Langganan IndiHome Putri 100 Mbps", 365_000, 8),
-            (None, "cleaning", "Jasa kebersihan & angkut sampah", 250_000, 15),
+            (
+                Some(prop_putra),
+                "electricity",
+                "Token listrik area umum Putra",
+                420_000i64,
+                5u32,
+            ),
+            (
+                Some(prop_putra),
+                "internet",
+                "Langganan IndiHome Putra 100 Mbps",
+                385_000,
+                8,
+            ),
+            (
+                Some(prop_putri),
+                "internet",
+                "Langganan IndiHome Putri 100 Mbps",
+                365_000,
+                8,
+            ),
+            (
+                None,
+                "cleaning",
+                "Jasa kebersihan & angkut sampah",
+                250_000,
+                15,
+            ),
         ];
         for (prop, cat, desc, amt, day) in expenses {
             sqlx::query(
@@ -546,11 +825,36 @@ pub async fn seed_if_empty(db: &Db, upload_dir: &Path) -> Result<bool, Box<dyn s
 
     // Initial activity log entries
     let logs = [
-        ("property.create", "property", prop_putra, "Menambah properti Kos Cendana Putra"),
-        ("property.create", "property", prop_putri, "Menambah properti Kos Cendana Putri"),
-        ("invoice.create", "invoice", 1i64, "Membuat tagihan bulanan periode berjalan"),
-        ("payment.record", "payment", 1i64, "Mencatat pembayaran lunas untuk Dimas Pratama (A2)"),
-        ("expense.create", "expense", 1i64, "Mencatat perbaikan AC kamar B4 sebesar Rp475.000"),
+        (
+            "property.create",
+            "property",
+            prop_putra,
+            "Menambah properti Kos Cendana Putra",
+        ),
+        (
+            "property.create",
+            "property",
+            prop_putri,
+            "Menambah properti Kos Cendana Putri",
+        ),
+        (
+            "invoice.create",
+            "invoice",
+            1i64,
+            "Membuat tagihan bulanan periode berjalan",
+        ),
+        (
+            "payment.record",
+            "payment",
+            1i64,
+            "Mencatat pembayaran lunas untuk Dimas Pratama (A2)",
+        ),
+        (
+            "expense.create",
+            "expense",
+            1i64,
+            "Mencatat perbaikan AC kamar B4 sebesar Rp475.000",
+        ),
     ];
     for (act, ent, eid, detail) in logs {
         sqlx::query(

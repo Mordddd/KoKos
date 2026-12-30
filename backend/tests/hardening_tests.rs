@@ -108,7 +108,13 @@ async fn send(
         .get(header::SET_COOKIE)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.split(';').next().unwrap_or(s).to_string());
-    let raw = resp.into_body().collect().await.unwrap().to_bytes().to_vec();
+    let raw = resp
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec();
     let val = serde_json::from_slice(&raw).unwrap_or(Value::Null);
     (status, sc, val)
 }
@@ -146,11 +152,20 @@ fn midtrans_signature_uses_dedicated_signature_secret_key_not_server_key() {
     let order_id = "KK-INV2026120001-ABCD";
     let status_code = "200";
     let gross_amount = "1500000.00";
-    let valid_sig = MidtransGateway::compute_signature(order_id, status_code, gross_amount, sig_secret);
+    let valid_sig =
+        MidtransGateway::compute_signature(order_id, status_code, gross_amount, sig_secret);
     let wrong_server_key_sig =
         MidtransGateway::compute_signature(order_id, status_code, gross_amount, server_key);
 
-    let make_payload = |oid: &str, sc: &str, amt: &str, sig: &str, mid: Option<&str>, cur: &str, tx_st: &str, ptype: &str, fraud: Option<&str>| {
+    let make_payload = |oid: &str,
+                        sc: &str,
+                        amt: &str,
+                        sig: &str,
+                        mid: Option<&str>,
+                        cur: &str,
+                        tx_st: &str,
+                        ptype: &str,
+                        fraud: Option<&str>| {
         let mut obj = json!({
             "order_id": oid,
             "status_code": sc,
@@ -173,50 +188,193 @@ fn midtrans_signature_uses_dedicated_signature_secret_key_not_server_key() {
     let headers = HeaderMap::new();
 
     // 1. Valid settlement with dedicated Signature Secret Key succeeds.
-    let ok_body = make_payload(order_id, status_code, gross_amount, &valid_sig, Some(merchant_id), "IDR", "settlement", "qris", None);
-    let v = gw.verify_webhook(&ok_body, &headers).expect("valid signature must pass");
+    let ok_body = make_payload(
+        order_id,
+        status_code,
+        gross_amount,
+        &valid_sig,
+        Some(merchant_id),
+        "IDR",
+        "settlement",
+        "qris",
+        None,
+    );
+    let v = gw
+        .verify_webhook(&ok_body, &headers)
+        .expect("valid signature must pass");
     assert_eq!(v.status, AttemptStatus::Succeeded);
     assert_eq!(v.amount, 1_500_000);
 
     // 2. Signature computed with Server Key instead of Signature Secret Key MUST fail!
-    let bad_key = make_payload(order_id, status_code, gross_amount, &wrong_server_key_sig, Some(merchant_id), "IDR", "settlement", "qris", None);
-    assert!(matches!(gw.verify_webhook(&bad_key, &headers), Err(PaymentError::InvalidSignature)));
+    let bad_key = make_payload(
+        order_id,
+        status_code,
+        gross_amount,
+        &wrong_server_key_sig,
+        Some(merchant_id),
+        "IDR",
+        "settlement",
+        "qris",
+        None,
+    );
+    assert!(matches!(
+        gw.verify_webhook(&bad_key, &headers),
+        Err(PaymentError::InvalidSignature)
+    ));
 
     // 3. Modified amount fails signature verification.
-    let mod_amt = make_payload(order_id, status_code, "1000000.00", &valid_sig, Some(merchant_id), "IDR", "settlement", "qris", None);
-    assert!(matches!(gw.verify_webhook(&mod_amt, &headers), Err(PaymentError::InvalidSignature)));
+    let mod_amt = make_payload(
+        order_id,
+        status_code,
+        "1000000.00",
+        &valid_sig,
+        Some(merchant_id),
+        "IDR",
+        "settlement",
+        "qris",
+        None,
+    );
+    assert!(matches!(
+        gw.verify_webhook(&mod_amt, &headers),
+        Err(PaymentError::InvalidSignature)
+    ));
 
     // 4. Modified order_id fails signature verification.
-    let mod_ord = make_payload("KK-OTHER", status_code, gross_amount, &valid_sig, Some(merchant_id), "IDR", "settlement", "qris", None);
-    assert!(matches!(gw.verify_webhook(&mod_ord, &headers), Err(PaymentError::InvalidSignature)));
+    let mod_ord = make_payload(
+        "KK-OTHER",
+        status_code,
+        gross_amount,
+        &valid_sig,
+        Some(merchant_id),
+        "IDR",
+        "settlement",
+        "qris",
+        None,
+    );
+    assert!(matches!(
+        gw.verify_webhook(&mod_ord, &headers),
+        Err(PaymentError::InvalidSignature)
+    ));
 
     // 5. Wrong status_code fails signature verification.
-    let bad_sc = make_payload(order_id, "201", gross_amount, &valid_sig, Some(merchant_id), "IDR", "settlement", "qris", None);
-    assert!(matches!(gw.verify_webhook(&bad_sc, &headers), Err(PaymentError::InvalidSignature)));
+    let bad_sc = make_payload(
+        order_id,
+        "201",
+        gross_amount,
+        &valid_sig,
+        Some(merchant_id),
+        "IDR",
+        "settlement",
+        "qris",
+        None,
+    );
+    assert!(matches!(
+        gw.verify_webhook(&bad_sc, &headers),
+        Err(PaymentError::InvalidSignature)
+    ));
 
     // 6. Missing or mismatched merchant_id rejected.
-    let no_mid = make_payload(order_id, status_code, gross_amount, &valid_sig, None, "IDR", "settlement", "qris", None);
+    let no_mid = make_payload(
+        order_id,
+        status_code,
+        gross_amount,
+        &valid_sig,
+        None,
+        "IDR",
+        "settlement",
+        "qris",
+        None,
+    );
     assert!(gw.verify_webhook(&no_mid, &headers).is_err());
-    let wrong_mid = make_payload(order_id, status_code, gross_amount, &valid_sig, Some("G999"), "IDR", "settlement", "qris", None);
+    let wrong_mid = make_payload(
+        order_id,
+        status_code,
+        gross_amount,
+        &valid_sig,
+        Some("G999"),
+        "IDR",
+        "settlement",
+        "qris",
+        None,
+    );
     assert!(gw.verify_webhook(&wrong_mid, &headers).is_err());
 
     // 7. Non-IDR currency rejected.
-    let usd = make_payload(order_id, status_code, gross_amount, &valid_sig, Some(merchant_id), "USD", "settlement", "qris", None);
+    let usd = make_payload(
+        order_id,
+        status_code,
+        gross_amount,
+        &valid_sig,
+        Some(merchant_id),
+        "USD",
+        "settlement",
+        "qris",
+        None,
+    );
     assert!(gw.verify_webhook(&usd, &headers).is_err());
 
     // 8. Unknown transaction_status rejected (not silently treated as pending).
-    let unk = make_payload(order_id, status_code, gross_amount, &valid_sig, Some(merchant_id), "IDR", "weird_status", "qris", None);
+    let unk = make_payload(
+        order_id,
+        status_code,
+        gross_amount,
+        &valid_sig,
+        Some(merchant_id),
+        "IDR",
+        "weird_status",
+        "qris",
+        None,
+    );
     assert!(gw.verify_webhook(&unk, &headers).is_err());
 
     // 9. `capture` with `challenge` stays Pending; `capture` on QRIS stays Pending; `capture` + `accept` on credit_card succeeds.
-    let chal = make_payload(order_id, status_code, gross_amount, &valid_sig, Some(merchant_id), "IDR", "capture", "credit_card", Some("challenge"));
-    assert_eq!(gw.verify_webhook(&chal, &headers).unwrap().status, AttemptStatus::Pending);
+    let chal = make_payload(
+        order_id,
+        status_code,
+        gross_amount,
+        &valid_sig,
+        Some(merchant_id),
+        "IDR",
+        "capture",
+        "credit_card",
+        Some("challenge"),
+    );
+    assert_eq!(
+        gw.verify_webhook(&chal, &headers).unwrap().status,
+        AttemptStatus::Pending
+    );
 
-    let qris_cap = make_payload(order_id, status_code, gross_amount, &valid_sig, Some(merchant_id), "IDR", "capture", "qris", Some("accept"));
-    assert_eq!(gw.verify_webhook(&qris_cap, &headers).unwrap().status, AttemptStatus::Pending);
+    let qris_cap = make_payload(
+        order_id,
+        status_code,
+        gross_amount,
+        &valid_sig,
+        Some(merchant_id),
+        "IDR",
+        "capture",
+        "qris",
+        Some("accept"),
+    );
+    assert_eq!(
+        gw.verify_webhook(&qris_cap, &headers).unwrap().status,
+        AttemptStatus::Pending
+    );
 
-    let card_ok = make_payload(order_id, status_code, gross_amount, &valid_sig, Some(merchant_id), "IDR", "capture", "credit_card", Some("accept"));
-    assert_eq!(gw.verify_webhook(&card_ok, &headers).unwrap().status, AttemptStatus::Succeeded);
+    let card_ok = make_payload(
+        order_id,
+        status_code,
+        gross_amount,
+        &valid_sig,
+        Some(merchant_id),
+        "IDR",
+        "capture",
+        "credit_card",
+        Some("accept"),
+    );
+    assert_eq!(
+        gw.verify_webhook(&card_ok, &headers).unwrap().status,
+        AttemptStatus::Succeeded
+    );
 
     // 10. Automated refund support matches official Midtrans policy (QRIS yes, VA/bank_transfer no).
     assert!(gw.supports_automated_refund("qris"));
@@ -235,13 +393,25 @@ fn midtrans_signature_uses_dedicated_signature_secret_key_not_server_key() {
         "merchant_id": merchant_id
     });
     assert_eq!(
-        gw.verify_webhook(&serde_json::to_vec(&no_ptype).unwrap(), &headers).unwrap().status,
+        gw.verify_webhook(&serde_json::to_vec(&no_ptype).unwrap(), &headers)
+            .unwrap()
+            .status,
         AttemptStatus::Pending
     );
 
     // 12. Inconsistent status_code ("407") with "settlement" MUST be rejected!
     let bad_sc_sig = MidtransGateway::compute_signature(order_id, "407", gross_amount, sig_secret);
-    let bad_sc_settle = make_payload(order_id, "407", gross_amount, &bad_sc_sig, Some(merchant_id), "IDR", "settlement", "qris", None);
+    let bad_sc_settle = make_payload(
+        order_id,
+        "407",
+        gross_amount,
+        &bad_sc_sig,
+        Some(merchant_id),
+        "IDR",
+        "settlement",
+        "qris",
+        None,
+    );
     assert!(gw.verify_webhook(&bad_sc_settle, &headers).is_err());
 }
 
@@ -296,14 +466,25 @@ impl PaymentProvider for TimeoutThenFoundProvider {
     fn qris_fee(&self, _amount: i64) -> i64 {
         0
     }
-    async fn create_qris_payment(&self, _req: CreatePaymentRequest) -> Result<ProviderPaymentResponse, PaymentError> {
+    async fn create_qris_payment(
+        &self,
+        _req: CreatePaymentRequest,
+    ) -> Result<ProviderPaymentResponse, PaymentError> {
         self.charge_calls.fetch_add(1, Ordering::SeqCst);
-        Err(PaymentError::TimeoutOrNetwork("simulated HTTP timeout".into()))
+        Err(PaymentError::TimeoutOrNetwork(
+            "simulated HTTP timeout".into(),
+        ))
     }
-    async fn create_bank_transfer(&self, _req: CreatePaymentRequest) -> Result<ProviderPaymentResponse, PaymentError> {
+    async fn create_bank_transfer(
+        &self,
+        _req: CreatePaymentRequest,
+    ) -> Result<ProviderPaymentResponse, PaymentError> {
         Err(PaymentError::UnsupportedMethod("test".into()))
     }
-    async fn get_payment_status(&self, reference: &str) -> Result<ProviderPaymentStatus, PaymentError> {
+    async fn get_payment_status(
+        &self,
+        reference: &str,
+    ) -> Result<ProviderPaymentStatus, PaymentError> {
         self.status_calls.fetch_add(1, Ordering::SeqCst);
         Ok(ProviderPaymentStatus {
             provider_reference: reference.to_string(),
@@ -368,8 +549,15 @@ async fn payment_creation_timeout_becomes_creation_unknown_and_recovers_without_
     assert_eq!(st, StatusCode::OK);
     assert_eq!(att2["id"].as_i64(), att1["id"].as_i64());
     assert_eq!(att2["status"].as_str(), Some("pending"));
-    assert_eq!(att2["provider_transaction_id"].as_str(), Some("recovered-tx-123"));
-    assert_eq!(fake.charge_calls.load(Ordering::SeqCst), 1, "must NOT double-charge provider");
+    assert_eq!(
+        att2["provider_transaction_id"].as_str(),
+        Some("recovered-tx-123")
+    );
+    assert_eq!(
+        fake.charge_calls.load(Ordering::SeqCst),
+        1,
+        "must NOT double-charge provider"
+    );
     assert_eq!(fake.status_calls.load(Ordering::SeqCst), 1);
 
     let _ = std::fs::remove_dir_all(&tmp);
@@ -436,15 +624,17 @@ async fn webhook_retry_recovers_retryable_event_and_blocks_permanent_failure() {
         .unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let out: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let out: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(out["duplicate"].as_bool(), Some(false));
     assert_eq!(out["status"].as_str(), Some("succeeded"));
 
-    let st_after: String = sqlx::query_scalar("SELECT processing_status FROM payment_webhook_events WHERE id = $1")
-        .bind(ev_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let st_after: String =
+        sqlx::query_scalar("SELECT processing_status FROM payment_webhook_events WHERE id = $1")
+            .bind(ev_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(st_after, "processed");
 
     // Verify owner webhook monitor lists events.
@@ -524,7 +714,10 @@ async fn manual_va_refund_and_carry_forward_void_and_overpayment_credit() {
     )
     .await;
     assert_eq!(st_ok, StatusCode::OK);
-    assert_eq!(rf_req["workflow_status"].as_str(), Some("manual_processing"));
+    assert_eq!(
+        rf_req["workflow_status"].as_str(),
+        Some("manual_processing")
+    );
     let rid = rf_req["id"].as_i64().unwrap();
 
     // Complete manual refund -> inserts invoice_adjustments (refund_reopen)
@@ -551,13 +744,12 @@ async fn manual_va_refund_and_carry_forward_void_and_overpayment_credit() {
     // 3. Carry-forward payment void correction across periods:
     // Record next month's electricity meter reading for Budi's room (Putra uses metered electricity),
     // carry Budi's current invoice into next period, then void Budi's original partial payment.
-    let (budi_tenant_id, budi_room_id): (i64, i64) = sqlx::query_as(
-        "SELECT tenant_id, room_id FROM invoices WHERE id = $1",
-    )
-    .bind(budi_inv)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let (budi_tenant_id, budi_room_id): (i64, i64) =
+        sqlx::query_as("SELECT tenant_id, room_id FROM invoices WHERE id = $1")
+            .bind(budi_inv)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     let cur_p = time::Period::current().next().to_string();
     sqlx::query(
         "INSERT INTO meter_readings (room_id, kind, period, previous_reading, current_reading, is_correction, created_at) \
@@ -588,7 +780,14 @@ async fn manual_va_refund_and_carry_forward_void_and_overpayment_credit() {
         .as_i64()
         .unwrap_or_else(|| panic!("expected created invoice, got: {gen_res}"));
 
-    let (_, _, next_before) = send(&app, Method::GET, &format!("/api/invoices/{next_inv_id}"), Some(&owner), None).await;
+    let (_, _, next_before) = send(
+        &app,
+        Method::GET,
+        &format!("/api/invoices/{next_inv_id}"),
+        Some(&owner),
+        None,
+    )
+    .await;
     let total_before = next_before["invoice"]["total"].as_i64().unwrap();
 
     // Find Budi's original seeded partial payment on `budi_inv` (800.000) and void it.
@@ -609,7 +808,14 @@ async fn manual_va_refund_and_carry_forward_void_and_overpayment_credit() {
     .await;
     assert_eq!(st_void, StatusCode::OK);
 
-    let (_, _, next_after) = send(&app, Method::GET, &format!("/api/invoices/{next_inv_id}"), Some(&owner), None).await;
+    let (_, _, next_after) = send(
+        &app,
+        Method::GET,
+        &format!("/api/invoices/{next_inv_id}"),
+        Some(&owner),
+        None,
+    )
+    .await;
     assert_eq!(
         next_after["invoice"]["total"].as_i64().unwrap(),
         total_before + orig_pay.1,
@@ -637,14 +843,19 @@ async fn sandbox_payments_never_affect_production_financial_reports_or_balances(
     let owner = login(&app, "pemilik@koscendana.id").await;
 
     let (_, _, dash_before) = send(&app, Method::GET, "/api/dashboard", Some(&owner), None).await;
-    let inc_before = dash_before["metrics"]["collected_this_month"].as_i64().unwrap();
-    let out_before = dash_before["metrics"]["outstanding_total"].as_i64().unwrap();
+    let inc_before = dash_before["metrics"]["collected_this_month"]
+        .as_i64()
+        .unwrap();
+    let out_before = dash_before["metrics"]["outstanding_total"]
+        .as_i64()
+        .unwrap();
 
     // Force-insert a sandbox test payment (`is_test = 1`) for an open invoice today.
-    let open_inv: i64 = sqlx::query_scalar("SELECT id FROM invoices WHERE status = 'issued' ORDER BY id LIMIT 1")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let open_inv: i64 =
+        sqlx::query_scalar("SELECT id FROM invoices WHERE status = 'issued' ORDER BY id LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     let org_id: i64 = sqlx::query_scalar("SELECT id FROM organizations LIMIT 1")
         .fetch_one(&pool)
         .await
@@ -662,11 +873,31 @@ async fn sandbox_payments_never_affect_production_financial_reports_or_balances(
     .unwrap();
 
     let (_, _, dash_after) = send(&app, Method::GET, "/api/dashboard", Some(&owner), None).await;
-    assert_eq!(dash_after["metrics"]["collected_this_month"].as_i64().unwrap(), inc_before);
-    assert_eq!(dash_after["metrics"]["outstanding_total"].as_i64().unwrap(), out_before);
+    assert_eq!(
+        dash_after["metrics"]["collected_this_month"]
+            .as_i64()
+            .unwrap(),
+        inc_before
+    );
+    assert_eq!(
+        dash_after["metrics"]["outstanding_total"].as_i64().unwrap(),
+        out_before
+    );
 
-    let (_, _, rep) = send(&app, Method::GET, "/api/reports/summary", Some(&owner), None).await;
-    assert_eq!(rep["online_summary"]["sandbox_test_total"].as_i64().unwrap(), 500_000);
+    let (_, _, rep) = send(
+        &app,
+        Method::GET,
+        "/api/reports/summary",
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(
+        rep["online_summary"]["sandbox_test_total"]
+            .as_i64()
+            .unwrap(),
+        500_000
+    );
     assert_eq!(rep["online_summary"]["qris_income"].as_i64().unwrap(), 0);
 
     let _ = std::fs::remove_dir_all(&tmp);
@@ -684,8 +915,18 @@ async fn password_change_revokes_other_active_sessions_and_upload_rejects_fake_i
     // Create two separate sessions for Budi.
     let s1 = login(&app, "budi@penyewa.id").await;
     let s2 = login(&app, "budi@penyewa.id").await;
-    assert_eq!(send(&app, Method::GET, "/api/auth/me", Some(&s1), None).await.0, StatusCode::OK);
-    assert_eq!(send(&app, Method::GET, "/api/auth/me", Some(&s2), None).await.0, StatusCode::OK);
+    assert_eq!(
+        send(&app, Method::GET, "/api/auth/me", Some(&s1), None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(&app, Method::GET, "/api/auth/me", Some(&s2), None)
+            .await
+            .0,
+        StatusCode::OK
+    );
 
     // Change password using s1 -> s2 MUST be revoked!
     let (st, _, _) = send(
@@ -697,8 +938,18 @@ async fn password_change_revokes_other_active_sessions_and_upload_rejects_fake_i
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(send(&app, Method::GET, "/api/auth/me", Some(&s1), None).await.0, StatusCode::OK);
-    assert_eq!(send(&app, Method::GET, "/api/auth/me", Some(&s2), None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        send(&app, Method::GET, "/api/auth/me", Some(&s1), None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(&app, Method::GET, "/api/auth/me", Some(&s2), None)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
 
     // Upload fake executable renamed to `.png` with `image/png` header -> MUST be rejected!
     let (_, _, bp) = send(&app, Method::GET, "/api/portal", Some(&s1), None).await;
@@ -717,7 +968,10 @@ async fn password_change_revokes_other_active_sessions_and_upload_rejects_fake_i
                 .uri(format!("/api/invoices/{inv_id}/proofs"))
                 .header(header::COOKIE, &s1)
                 .header("x-requested-with", "Kosan")
-                .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
                 .body(Body::from(body))
                 .unwrap(),
         )
@@ -767,7 +1021,10 @@ async fn sqlite_upgrade_migration_0001_0002_to_0003_preserves_existing_records()
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(st, "failed_permanent", "legacy failed webhook must migrate cleanly");
+    assert_eq!(
+        st, "failed_permanent",
+        "legacy failed webhook must migrate cleanly"
+    );
     assert_eq!(attempts, 1);
 
     let tbls: Vec<String> = sqlx::query_scalar(
@@ -835,7 +1092,15 @@ async fn review_regressions_double_void_cancel_race_overpayment_credit_and_cross
     let sari_att_id = sari_att["id"].as_i64().unwrap();
     let sari_ref = sari_att["provider_reference"].as_str().unwrap().to_string();
     assert_eq!(
-        send(&app, Method::POST, &format!("/api/payment-attempts/{sari_att_id}/cancel"), Some(&sari), None).await.0,
+        send(
+            &app,
+            Method::POST,
+            &format!("/api/payment-attempts/{sari_att_id}/cancel"),
+            Some(&sari),
+            None
+        )
+        .await
+        .0,
         StatusCode::OK
     );
     let (st_mp, _, _) = send(
@@ -884,7 +1149,10 @@ async fn review_regressions_double_void_cancel_race_overpayment_credit_and_cross
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(credit_cnt, 1, "overpayment conflict MUST record customer_credits liability");
+    assert_eq!(
+        credit_cnt, 1,
+        "overpayment conflict MUST record customer_credits liability"
+    );
 
     // 3. Cannot void a gateway payment that already has an active/succeeded refund!
     let (_, _, qris) = send(
@@ -919,7 +1187,8 @@ async fn review_regressions_double_void_cancel_race_overpayment_credit_and_cross
         )
         .await
         .unwrap();
-    let out2: Value = serde_json::from_slice(&resp2.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let out2: Value =
+        serde_json::from_slice(&resp2.into_body().collect().await.unwrap().to_bytes()).unwrap();
     let pay_id = out2["payment_id"].as_i64().unwrap();
     assert_eq!(
         send(
@@ -941,7 +1210,11 @@ async fn review_regressions_double_void_cancel_race_overpayment_credit_and_cross
         Some(json!({ "reason": "Coba void setelah refund" })),
     )
     .await;
-    assert_eq!(st_void, StatusCode::CONFLICT, "must block voiding a refunded payment");
+    assert_eq!(
+        st_void,
+        StatusCode::CONFLICT,
+        "must block voiding a refunded payment"
+    );
 
     // 4. Cross-org webhook isolation: Owner of Org 2 MUST NOT see or retry Org 1's webhooks!
     let org2_id: i64 = sqlx::query_scalar(
@@ -962,9 +1235,20 @@ async fn review_regressions_double_void_cancel_race_overpayment_credit_and_cross
     .await
     .unwrap();
     let owner2 = login(&app, "owner2@koslain.id").await;
-    let (st_w2, _, list2) = send(&app, Method::GET, "/api/owner/webhooks", Some(&owner2), None).await;
+    let (st_w2, _, list2) = send(
+        &app,
+        Method::GET,
+        "/api/owner/webhooks",
+        Some(&owner2),
+        None,
+    )
+    .await;
     assert_eq!(st_w2, StatusCode::OK);
-    assert_eq!(list2["total"].as_i64(), Some(0), "Org 2 must not see Org 1 webhooks");
+    assert_eq!(
+        list2["total"].as_i64(),
+        Some(0),
+        "Org 2 must not see Org 1 webhooks"
+    );
 
     let wh1_id: i64 = sqlx::query_scalar(
         "SELECT id FROM payment_webhook_events WHERE provider_event_id = 'evt-budi-norevoid'",
@@ -980,7 +1264,11 @@ async fn review_regressions_double_void_cancel_race_overpayment_credit_and_cross
         None,
     )
     .await;
-    assert_eq!(st_retry2, StatusCode::NOT_FOUND, "Org 2 must not retry Org 1 webhook");
+    assert_eq!(
+        st_retry2,
+        StatusCode::NOT_FOUND,
+        "Org 2 must not retry Org 1 webhook"
+    );
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

@@ -65,7 +65,10 @@ fn format_attempt(a: &AttemptRow, receipt: Option<(i64, String)>) -> Value {
     })
 }
 
-async fn load_receipt_for_attempt(st: &AppState, attempt_id: i64) -> AppResult<Option<(i64, String)>> {
+async fn load_receipt_for_attempt(
+    st: &AppState,
+    attempt_id: i64,
+) -> AppResult<Option<(i64, String)>> {
     Ok(sqlx::query_as(
         "SELECT id, receipt_number FROM payments WHERE payment_attempt_id = $1 AND voided_at IS NULL",
     )
@@ -74,10 +77,18 @@ async fn load_receipt_for_attempt(st: &AppState, attempt_id: i64) -> AppResult<O
     .await?)
 }
 
+type ManualBankRow = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
 /// Public-to-authenticated endpoint listing enabled payment methods, supported banks,
 /// environment status, and organization manual bank transfer fallback details.
 pub async fn methods(State(st): State<AppState>, user: CurrentUser) -> AppResult<Json<Value>> {
-    let manual: (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>) =
+    let manual: ManualBankRow =
         sqlx::query_as(
             "SELECT manual_bank_name, manual_account_holder, manual_account_number, manual_instructions, payment_info \
              FROM organizations WHERE id = $1",
@@ -237,8 +248,13 @@ pub async fn webhook(
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<Json<Value>> {
-    let out = st.payment.handle_webhook(&provider, &body, &headers).await?;
-    Ok(Json(serde_json::to_value(out).unwrap_or(json!({ "ok": true }))))
+    let out = st
+        .payment
+        .handle_webhook(&provider, &body, &headers)
+        .await?;
+    Ok(Json(
+        serde_json::to_value(out).unwrap_or(json!({ "ok": true })),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -259,9 +275,14 @@ pub async fn simulate_sandbox_webhook(
         return Err(AppError::NotFound);
     }
     if !["succeeded", "failed", "expired"].contains(&b.event.as_str()) {
-        return Err(AppError::bad("Event simulasi harus succeeded, failed, atau expired"));
+        return Err(AppError::bad(
+            "Event simulasi harus succeeded, failed, atau expired",
+        ));
     }
-    let attempt = st.payment.load_attempt_authorized(&user, b.attempt_id).await?;
+    let attempt = st
+        .payment
+        .load_attempt_authorized(&user, b.attempt_id)
+        .await?;
     if attempt.is_test != 1 {
         return Err(AppError::Forbidden);
     }
@@ -282,12 +303,7 @@ pub async fn simulate_sandbox_webhook(
     }))
     .map_err(AppError::internal)?;
 
-    let secret = st
-        .payment
-        .cfg
-        .webhook_secret
-        .as_deref()
-        .unwrap_or_default();
+    let secret = st.payment.cfg.webhook_secret.as_deref().unwrap_or_default();
     let sig = SandboxSimGateway::sign_payload(&payload, secret);
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -299,7 +315,9 @@ pub async fn simulate_sandbox_webhook(
         .payment
         .handle_webhook("sandbox_sim", &payload, &headers)
         .await?;
-    Ok(Json(serde_json::to_value(out).unwrap_or(json!({ "ok": true }))))
+    Ok(Json(
+        serde_json::to_value(out).unwrap_or(json!({ "ok": true })),
+    ))
 }
 
 // ---------- Owner / Staff Payment Monitoring ----------
@@ -334,7 +352,10 @@ pub async fn owner_list(
 ) -> AppResult<Json<Value>> {
     user.staff()?;
     let today = time::today_str();
-    let month_start = time::Period::current().first_day().format("%Y-%m-%d").to_string();
+    let month_start = time::Period::current()
+        .first_day()
+        .format("%Y-%m-%d")
+        .to_string();
 
     let is_prod = st.is_production();
     let pay_env_f = crate::billing::env_filter("", is_prod);
@@ -426,7 +447,11 @@ pub async fn owner_list(
             }
         }
     }
-    if let Some(m) = p.method.as_deref().filter(|m| ["qris", "bank_transfer"].contains(m)) {
+    if let Some(m) = p
+        .method
+        .as_deref()
+        .filter(|m| ["qris", "bank_transfer"].contains(m))
+    {
         w.push(" AND a.payment_method = ").bind_s(m);
     }
     if let Some(from) = p.from.as_deref().filter(|s| time::parse_date(s).is_some()) {
@@ -437,7 +462,8 @@ pub async fn owner_list(
     }
     if let Some(term) = p.q() {
         let l = like(term);
-        w.push(" AND (LOWER(a.provider_reference) LIKE ").bind_s(l.clone());
+        w.push(" AND (LOWER(a.provider_reference) LIKE ")
+            .bind_s(l.clone());
         w.push(" OR LOWER(i.number) LIKE ").bind_s(l.clone());
         w.push(" OR LOWER(i.tenant_name) LIKE ").bind_s(l);
         w.push(")");
@@ -548,7 +574,10 @@ pub async fn owner_detail(
     .await?;
 
     let mut payload = format_attempt(&attempt, receipt);
-    payload["automated_refund_supported"] = json!(st.payment.provider.supports_automated_refund(&attempt.payment_method));
+    payload["automated_refund_supported"] = json!(st
+        .payment
+        .provider
+        .supports_automated_refund(&attempt.payment_method));
     payload["webhooks"] = serde_json::to_value(webhooks).unwrap_or(json!([]));
     payload["refunds"] = serde_json::to_value(refunds).unwrap_or(json!([]));
     Ok(Json(payload))
@@ -605,7 +634,10 @@ pub async fn complete_manual_refund(
     Path(id): Path<i64>,
     Json(b): Json<CompleteRefundBody>,
 ) -> AppResult<Json<Value>> {
-    let res = st.payment.complete_manual_refund(&user, id, &b.reference).await?;
+    let res = st
+        .payment
+        .complete_manual_refund(&user, id, &b.reference)
+        .await?;
     Ok(Json(res))
 }
 
@@ -624,8 +656,15 @@ pub async fn owner_webhooks(
     w.bind_i(user.org_id);
     w.push("))");
     if let Some(s) = p.status.as_deref().filter(|s| {
-        ["received", "processing", "processed", "retryable", "failed_permanent", "failed"]
-            .contains(s)
+        [
+            "received",
+            "processing",
+            "processed",
+            "retryable",
+            "failed_permanent",
+            "failed",
+        ]
+        .contains(s)
     }) {
         w.push(" AND processing_status = ").bind_s(s);
     }
@@ -664,7 +703,9 @@ pub async fn owner_retry_webhook(
     Path(id): Path<i64>,
 ) -> AppResult<Json<Value>> {
     let out = st.payment.manual_retry_webhook(&user, id).await?;
-    Ok(Json(serde_json::to_value(out).unwrap_or(json!({ "ok": true }))))
+    Ok(Json(
+        serde_json::to_value(out).unwrap_or(json!({ "ok": true })),
+    ))
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -727,7 +768,11 @@ pub async fn reconciliations(
     user.staff()?;
     let mut w = Qb::new(" WHERE organization_id = ");
     w.bind_i(user.org_id);
-    if let Some(s) = p.status.as_deref().filter(|s| ["open", "resolved", "ignored"].contains(s)) {
+    if let Some(s) = p
+        .status
+        .as_deref()
+        .filter(|s| ["open", "resolved", "ignored"].contains(s))
+    {
         w.push(" AND status = ").bind_s(s);
     }
     let total: i64 = Qb {
@@ -772,7 +817,10 @@ pub async fn resolve_reconciliation(
 ) -> AppResult<Json<super::Ok>> {
     user.owner()?;
     if !["resolved", "ignored"].contains(&b.status.as_str()) {
-        return Err(AppError::field("status", "Pilih status selesai atau diabaikan"));
+        return Err(AppError::field(
+            "status",
+            "Pilih status selesai atau diabaikan",
+        ));
     }
     if b.notes.trim().is_empty() {
         return Err(AppError::field("notes", "Tuliskan catatan penyelesaian"));
@@ -800,7 +848,11 @@ pub async fn resolve_reconciliation(
         "reconciliation.resolve",
         "reconciliation",
         id,
-        format!("Menyelesaikan rekonsiliasi ({}): {}", b.status, b.notes.trim()),
+        format!(
+            "Menyelesaikan rekonsiliasi ({}): {}",
+            b.status,
+            b.notes.trim()
+        ),
     )
     .await?;
     tx.commit().await?;

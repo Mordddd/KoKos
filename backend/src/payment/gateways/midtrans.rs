@@ -145,7 +145,8 @@ impl MidtransGateway {
             "bni" => vec![
                 "Buka BNI Mobile Banking atau wondr by BNI.".into(),
                 "Pilih Transfer > Virtual Account Billing.".into(),
-                "Masukkan nomor Virtual Account, periksa nominal, lalu selesaikan pembayaran.".into(),
+                "Masukkan nomor Virtual Account, periksa nominal, lalu selesaikan pembayaran."
+                    .into(),
             ],
             "bri" => vec![
                 "Buka BRImo.".into(),
@@ -268,10 +269,9 @@ impl PaymentProvider for MidtransGateway {
             .await
             .map_err(|e| PaymentError::TimeoutOrNetwork(format!("Koneksi Midtrans gagal: {e}")))?;
 
-        let data: Value = resp
-            .json()
-            .await
-            .map_err(|e| PaymentError::TimeoutOrNetwork(format!("Respons Midtrans terputus/tidak valid: {e}")))?;
+        let data: Value = resp.json().await.map_err(|e| {
+            PaymentError::TimeoutOrNetwork(format!("Respons Midtrans terputus/tidak valid: {e}"))
+        })?;
 
         let code = data["status_code"].as_str().unwrap_or("");
         if code != "201" && code != "200" {
@@ -311,7 +311,8 @@ impl PaymentProvider for MidtransGateway {
             payment_instructions: Some(vec![
                 "Buka aplikasi m-banking atau e-wallet yang mendukung QRIS.".into(),
                 "Pilih menu Scan / Bayar QRIS lalu pindai kode QR di layar.".into(),
-                "Periksa nama merchant dan nominal sudah sesuai, lalu konfirmasi pembayaran.".into(),
+                "Periksa nama merchant dan nominal sudah sesuai, lalu konfirmasi pembayaran."
+                    .into(),
             ]),
             expires_at,
         })
@@ -383,10 +384,9 @@ impl PaymentProvider for MidtransGateway {
             .await
             .map_err(|e| PaymentError::TimeoutOrNetwork(format!("Koneksi Midtrans gagal: {e}")))?;
 
-        let data: Value = resp
-            .json()
-            .await
-            .map_err(|e| PaymentError::TimeoutOrNetwork(format!("Respons Midtrans terputus/tidak valid: {e}")))?;
+        let data: Value = resp.json().await.map_err(|e| {
+            PaymentError::TimeoutOrNetwork(format!("Respons Midtrans terputus/tidak valid: {e}"))
+        })?;
 
         let code = data["status_code"].as_str().unwrap_or("");
         if code != "201" && code != "200" {
@@ -402,10 +402,7 @@ impl PaymentProvider for MidtransGateway {
                 data["biller_code"].as_str().map(String::from),
             )
         } else if bank == "permata" {
-            (
-                data["permata_va_number"].as_str().map(String::from),
-                None,
-            )
+            (data["permata_va_number"].as_str().map(String::from), None)
         } else {
             let va = data["va_numbers"]
                 .as_array()
@@ -503,20 +500,26 @@ impl PaymentProvider for MidtransGateway {
         });
         let resp = self
             .client
-            .post(format!("{}/v2/{}/refund", self.base_url, req.provider_reference))
+            .post(format!(
+                "{}/v2/{}/refund",
+                self.base_url, req.provider_reference
+            ))
             .header("Authorization", self.auth_header())
             .header("Accept", "application/json")
             .json(&body)
             .send()
             .await
-            .map_err(|e| PaymentError::TimeoutOrNetwork(format!("Gagal mengirim refund ke Midtrans: {e}")))?;
-        let data: Value = resp
-            .json()
-            .await
-            .map_err(|e| PaymentError::TimeoutOrNetwork(format!("Respons refund tidak valid: {e}")))?;
+            .map_err(|e| {
+                PaymentError::TimeoutOrNetwork(format!("Gagal mengirim refund ke Midtrans: {e}"))
+            })?;
+        let data: Value = resp.json().await.map_err(|e| {
+            PaymentError::TimeoutOrNetwork(format!("Respons refund tidak valid: {e}"))
+        })?;
         let code = data["status_code"].as_str().unwrap_or("");
         if code != "200" && code != "201" {
-            let msg = data["status_message"].as_str().unwrap_or("Refund ditolak provider");
+            let msg = data["status_message"]
+                .as_str()
+                .unwrap_or("Refund ditolak provider");
             return Err(PaymentError::Provider(format!("{code}: {msg}")));
         }
         Ok(RefundResponse {
@@ -573,7 +576,9 @@ impl PaymentProvider for MidtransGateway {
                 .as_str()
                 .ok_or_else(|| PaymentError::InvalidWebhook("merchant_id wajib ada".into()))?;
             if !constant_time_eq(expected_merchant.as_bytes(), got_merchant.as_bytes()) {
-                return Err(PaymentError::InvalidWebhook("merchant_id tidak sesuai".into()));
+                return Err(PaymentError::InvalidWebhook(
+                    "merchant_id tidak sesuai".into(),
+                ));
             }
         }
 
