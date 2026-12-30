@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { page } from '$app/stores';
+	import { page } from '$app/state';
 	import { api } from '$lib/api';
 	import { toast } from '$lib/stores/toast.svelte';
 	import { rupiah, dateId, periodId, methodLabel, formatBytes } from '$lib/format';
@@ -32,7 +32,7 @@
 		organization: { name: string; phone: string | null; address: string | null; payment_info: string | null };
 	};
 
-	const invId = $derived(Number($page.params.id));
+	const invId = $derived(Number(page.params.id));
 	let data = $state<InvDetail | null>(null);
 	let loading = $state(true);
 	let file = $state<File | null>(null);

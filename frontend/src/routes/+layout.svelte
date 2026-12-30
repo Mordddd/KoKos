@@ -2,7 +2,7 @@
 	import '$lib/styles/tokens.css';
 	import '$lib/styles/app.css';
 	import { onMount } from 'svelte';
-	import { page } from '$app/stores';
+	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { auth } from '$lib/stores/auth.svelte';
 	import { theme } from '$lib/stores/theme.svelte';
@@ -11,7 +11,7 @@
 
 	let { children } = $props();
 
-	const path = $derived($page.url.pathname);
+	const path = $derived(page.url.pathname);
 	const isLogin = $derived(path.startsWith('/masuk'));
 	const isPortal = $derived(path.startsWith('/portal'));
 

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { page as pageStore } from '$app/stores';
+	import { page as pageStore } from '$app/state';
 	import { api, qs, ApiError } from '$lib/api';
 	import { auth } from '$lib/stores/auth.svelte';
 	import { toast } from '$lib/stores/toast.svelte';
@@ -57,6 +57,7 @@
 		expired_count: number;
 		refund_total: number;
 		open_reconciliations: number;
+		failed_webhooks?: number;
 	};
 
 	type OnlineRow = {
@@ -86,12 +87,15 @@
 		biller_code: string | null;
 		provider_transaction_id: string | null;
 		payment_id: number | null;
+		automated_refund_supported?: boolean;
 		webhooks: {
 			id: number;
 			provider_event_id: string;
 			event_type: string;
 			signature_verified: number;
 			processing_status: string;
+			attempt_count?: number;
+			last_error?: string | null;
 			received_at: string;
 			error_message: string | null;
 		}[];
@@ -101,8 +105,36 @@
 			amount: number;
 			reason: string;
 			status: string;
+			refund_method?: string;
+			workflow_status?: string;
+			destination_account?: string | null;
 			created_at: string;
 		}[];
+	};
+
+	type WebhookMonitorRow = {
+		id: number;
+		provider: string;
+		provider_event_id: string;
+		provider_reference: string | null;
+		event_type: string;
+		signature_verified: number;
+		processing_status: string;
+		attempt_count: number;
+		last_error: string | null;
+		next_retry_at: string | null;
+		received_at: string;
+		processed_at: string | null;
+		dead_lettered_at: string | null;
+	};
+
+	type ReconRunRow = {
+		id: number;
+		started_at: string;
+		finished_at: string | null;
+		status: string;
+		checked_count: number;
+		mismatch_count: number;
 	};
 
 	type ReconRow = {
@@ -120,7 +152,7 @@
 		created_at: string;
 	};
 
-	let tab = $state<'payments' | 'online' | 'proofs' | 'reconciliation'>('payments');
+	let tab = $state<'payments' | 'online' | 'proofs' | 'reconciliation' | 'webhooks'>('payments');
 	let items = $state<PaymentRow[]>([]);
 	let proofs = $state<ProofRow[]>([]);
 	let onlineStats = $state<OnlineStats | null>(null);
@@ -131,6 +163,8 @@
 	let onlineStatus = $state('');
 	let onlineMethod = $state('');
 	let reconItems = $state<ReconRow[]>([]);
+	let reconRuns = $state<ReconRunRow[]>([]);
+	let webhookItems = $state<WebhookMonitorRow[]>([]);
 	let total = $state(0);
 	let page = $state(1);
 	let perPage = 15;
@@ -149,11 +183,16 @@
 	let detailTx = $state<OnlineDetail | null>(null);
 	let refundTarget = $state<OnlineDetail | null>(null);
 	let refundAmount = $state(0);
+	let refundDest = $state('');
+	let refundReason = $state('');
+	let completeRefundTarget = $state<{ id: number; amount: number } | null>(null);
 	let resolveTarget = $state<ReconRow | null>(null);
 	let busy = $state(false);
 
 	const attemptStatusMap: Record<string, { label: string; badge: string }> = {
 		created: { label: 'Dibuat', badge: 'neutral' },
+		pending_provider: { label: 'Menghubungi provider', badge: 'pending' },
+		creation_unknown: { label: 'Status tidak pasti', badge: 'overdue' },
 		pending: { label: 'Menunggu', badge: 'pending' },
 		succeeded: { label: 'Berhasil', badge: 'paid' },
 		failed: { label: 'Gagal', badge: 'overdue' },
@@ -208,24 +247,68 @@
 
 	async function loadRecon() {
 		try {
-			const res = await api<{ items: ReconRow[] }>('/owner/payments/reconciliation?per_page=50');
+			const [res, runs] = await Promise.all([
+				api<{ items: ReconRow[] }>('/owner/payments/reconciliation?per_page=50'),
+				api<ReconRunRow[]>('/owner/reconciliation/runs')
+			]);
 			reconItems = res.items;
+			reconRuns = runs;
 		} catch (e: unknown) {
 			toast.error(e instanceof Error ? e.message : 'Gagal memuat rekonsiliasi');
 		}
 	}
 
+	async function loadWebhooks() {
+		if (!auth.isOwner) return;
+		try {
+			const res = await api<{ items: WebhookMonitorRow[] }>('/owner/webhooks?per_page=50');
+			webhookItems = res.items;
+		} catch (e: unknown) {
+			toast.error(e instanceof Error ? e.message : 'Gagal memuat log webhook');
+		}
+	}
+
+	async function runReconSweep() {
+		busy = true;
+		try {
+			const r = await api<{ checked_count: number; mismatch_count: number }>('/owner/reconciliation/run', { method: 'POST' });
+			toast.ok(`Rekonsiliasi selesai: ${r.checked_count} diperiksa, ${r.mismatch_count} selisih`);
+			await Promise.all([loadRecon(), loadOnline()]);
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : 'Gagal menjalankan rekonsiliasi');
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function retryWebhook(id: number) {
+		busy = true;
+		try {
+			await api(`/owner/webhooks/${id}/retry`, { method: 'POST' });
+			toast.ok('Webhook berhasil diproses ulang');
+			await Promise.all([loadWebhooks(), loadOnline()]);
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : 'Gagal memproses ulang webhook');
+		} finally {
+			busy = false;
+		}
+	}
+
 	onMount(() => {
-		const t = $pageStore.url.searchParams.get('tab');
-		if (t === 'proofs' || t === 'online' || t === 'reconciliation') tab = t;
+		const t = pageStore.url.searchParams.get('tab');
+		if (t === 'proofs' || t === 'online' || t === 'reconciliation' || t === 'webhooks') tab = t;
 		loadPayments();
 		loadProofs();
 		loadOnline();
 		loadRecon();
+		loadWebhooks();
 	});
 
 	const pendingCount = $derived(proofs.filter((p) => p.status === 'pending').length);
 	const openReconCount = $derived(reconItems.filter((r) => r.status === 'open').length);
+	const failedWebhookCount = $derived(
+		webhookItems.filter((w) => ['retryable', 'failed_permanent', 'failed'].includes(w.processing_status)).length
+	);
 
 	function openAccept(pr: ProofRow) {
 		const rem = Math.max(0, pr.invoice_total - pr.invoice_paid);
@@ -304,20 +387,50 @@
 		}
 	}
 
-	async function submitRefund(reason: string) {
+	async function submitRefundForm(e: SubmitEvent) {
+		e.preventDefault();
 		if (!refundTarget) return;
 		busy = true;
 		try {
-			await api(`/owner/payments/${refundTarget.id}/refund`, {
+			const res = await api<{ workflow_status?: string }>(`/owner/payments/${refundTarget.id}/refund`, {
 				method: 'POST',
-				body: { amount: Number(refundAmount || refundTarget.amount), reason }
+				body: {
+					amount: Number(refundAmount || refundTarget.amount),
+					reason: refundReason.trim(),
+					destination_account: refundDest.trim() || undefined
+				}
 			});
-			toast.ok('Refund berhasil diproses');
+			toast.ok(
+				res.workflow_status === 'manual_processing'
+					? 'Permintaan refund manual dicatat'
+					: 'Refund berhasil diproses'
+			);
 			const id = refundTarget.id;
 			refundTarget = null;
+			refundDest = '';
+			refundReason = '';
 			await Promise.all([loadOnline(), openOnlineDetail(id)]);
 		} catch (err) {
 			toast.error(err instanceof Error ? err.message : 'Gagal memproses refund');
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function doCompleteManualRefund(reference: string) {
+		if (!completeRefundTarget) return;
+		busy = true;
+		try {
+			await api(`/owner/refunds/${completeRefundTarget.id}/complete`, {
+				method: 'POST',
+				body: { reference }
+			});
+			toast.ok('Refund manual ditandai selesai');
+			completeRefundTarget = null;
+			if (detailTx) await openOnlineDetail(detailTx.id);
+			await loadOnline();
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : 'Gagal menyelesaikan refund manual');
 		} finally {
 			busy = false;
 		}
@@ -367,6 +480,11 @@
 		<button type="button" class="tab" class:active={tab === 'reconciliation'} onclick={() => { tab = 'reconciliation'; loadRecon(); }}>
 			Rekonsiliasi <span class="tab-count">{openReconCount}</span>
 		</button>
+		{#if auth.isOwner}
+			<button type="button" class="tab" class:active={tab === 'webhooks'} onclick={() => { tab = 'webhooks'; loadWebhooks(); }}>
+				Webhook <span class="tab-count">{failedWebhookCount}</span>
+			</button>
+		{/if}
 	</div>
 
 	{#if tab === 'payments'}
@@ -476,8 +594,10 @@
 					<option value="qris">QRIS Dinamis</option>
 					<option value="bank_transfer">Virtual Account</option>
 				</select>
-				<select class="select" style="width:160px;height:36px" bind:value={onlineStatus} onchange={() => { onlinePage = 1; loadOnline(); }}>
+				<select class="select" style="width:170px;height:36px" bind:value={onlineStatus} onchange={() => { onlinePage = 1; loadOnline(); }}>
 					<option value="">Semua status</option>
+					<option value="pending_provider">Menghubungi provider</option>
+					<option value="creation_unknown">Status tidak pasti</option>
 					<option value="pending">Menunggu</option>
 					<option value="succeeded">Berhasil</option>
 					<option value="expired">Kedaluwarsa</option>
@@ -593,7 +713,22 @@
 				{/each}
 			</div>
 		{/if}
-	{:else}
+	{:else if tab === 'reconciliation'}
+		<div class="toolbar">
+			<div class="secondary" style="font-size:13px">
+				{#if reconRuns.length > 0}
+					Rekonsiliasi terakhir: <strong>{dateTimeId(reconRuns[0].started_at)}</strong> ({reconRuns[0].checked_count} diperiksa, {reconRuns[0].mismatch_count} selisih)
+				{:else}
+					Belum ada riwayat rekonsiliasi otomatis.
+				{/if}
+			</div>
+			{#if auth.isOwner}
+				<button type="button" class="btn btn-secondary btn-sm" onclick={runReconSweep} disabled={busy}>
+					<Icon name="refresh" size={14} />
+					<span>Jalankan rekonsiliasi</span>
+				</button>
+			{/if}
+		</div>
 		<div class="card-flush">
 			{#if reconItems.length === 0}
 				<EmptyState icon="check" title="Tidak ada selisih rekonsiliasi" description="Semua transaksi gateway cocok dengan saldo tagihan." />
@@ -624,6 +759,54 @@
 									<td class="text-right">
 										{#if rc.status === 'open' && auth.isOwner}
 											<button type="button" class="btn btn-secondary btn-sm" onclick={() => (resolveTarget = rc)}>Selesaikan</button>
+										{/if}
+									</td>
+								</tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
+			{/if}
+		</div>
+	{:else if tab === 'webhooks' && auth.isOwner}
+		<div class="card-flush">
+			{#if webhookItems.length === 0}
+				<EmptyState icon="check" title="Belum ada event webhook" description="Riwayat notifikasi dari payment gateway dan retry gagal akan tampil di sini." />
+			{:else}
+				<div class="table-wrap">
+					<table class="data">
+						<thead>
+							<tr>
+								<th>Event ID</th>
+								<th>Referensi</th>
+								<th>Status</th>
+								<th>Percobaan</th>
+								<th>Diterima</th>
+								<th class="text-right">Aksi</th>
+							</tr>
+						</thead>
+						<tbody>
+							{#each webhookItems as wh}
+								<tr>
+									<td>
+										<div class="mono" style="font-size:12px">{wh.provider_event_id}</div>
+										<div class="muted" style="font-size:11px">{wh.event_type} · {wh.signature_verified === 1 ? 'Signature valid' : 'Tidak valid'}</div>
+									</td>
+									<td class="mono" style="font-size:12px">{wh.provider_reference ?? '-'}</td>
+									<td>
+										<StatusBadge
+											status={wh.processing_status === 'processed' ? 'paid' : wh.processing_status === 'retryable' ? 'pending' : 'overdue'}
+											label={wh.processing_status}
+										/>
+										{#if wh.last_error}<div class="muted" style="font-size:11px;max-width:260px">{wh.last_error}</div>{/if}
+									</td>
+									<td class="mono">{wh.attempt_count}x</td>
+									<td class="secondary" style="font-size:12px">{dateTimeId(wh.received_at)}</td>
+									<td class="text-right">
+										{#if wh.signature_verified === 1 && ['retryable', 'failed_permanent', 'failed'].includes(wh.processing_status)}
+											<button type="button" class="btn btn-secondary btn-sm" onclick={() => retryWebhook(wh.id)} disabled={busy}>
+												Ulangi
+											</button>
 										{/if}
 									</td>
 								</tr>
@@ -692,8 +875,15 @@
 					<div class="wh-list">
 						{#each detailTx.refunds as rf}
 							<div class="wh-row">
-								<span class="mono" style="font-size:12px">{rupiah(rf.amount)} ({rf.status})</span>
-								<span class="muted" style="font-size:12px">{rf.reason}</span>
+								<div>
+									<span class="mono" style="font-size:12px">{rupiah(rf.amount)} ({rf.workflow_status ?? rf.status})</span>
+									<div class="muted" style="font-size:11px">{rf.reason}{rf.destination_account ? ` · Ke: ${rf.destination_account}` : ''}</div>
+								</div>
+								{#if auth.isOwner && rf.workflow_status === 'manual_processing'}
+									<button type="button" class="btn btn-primary btn-sm" onclick={() => (completeRefundTarget = { id: rf.id, amount: rf.amount })}>
+										Selesaikan refund manual
+									</button>
+								{/if}
 							</div>
 						{/each}
 					</div>
@@ -737,17 +927,56 @@
 	onclose={() => (rejectTarget = null)}
 />
 
-<ConfirmDialog
+<Modal
 	open={!!refundTarget}
-	title="Proses refund transaksi"
-	message={refundTarget ? `Refund sebesar ${rupiah(refundAmount)} untuk ${refundTarget.provider_reference}. Pembayaran asli tetap disimpan untuk jejak audit.` : ''}
-	confirmLabel="Proses refund"
-	danger
+	title={refundTarget?.automated_refund_supported === false ? 'Ajukan refund manual (VA)' : 'Proses refund transaksi'}
+	subtitle={refundTarget?.provider_reference ?? ''}
+	width="sm"
+	onclose={() => { refundTarget = null; refundDest = ''; refundReason = ''; }}
+>
+	{#if refundTarget}
+		<form id="refund-form" onsubmit={submitRefundForm} style="display:flex;flex-direction:column;gap:14px">
+			<p class="secondary" style="font-size:13px">
+				{#if refundTarget.automated_refund_supported === false}
+					Virtual Account tidak mendukung refund otomatis melalui Midtrans. Permintaan akan dicatat berstatus <span class="mono">manual_processing</span> hingga transfer balik dikonfirmasi.
+				{:else}
+					Pembayaran asli tetap disimpan untuk jejak audit dan saldo tagihan akan dibuka kembali sebesar nominal refund.
+				{/if}
+			</p>
+			<div class="field">
+				<label for="rf-amt">Nominal refund (Rp)</label>
+				<input id="rf-amt" type="number" min="1" max={refundTarget.amount} class="input mono" bind:value={refundAmount} required />
+			</div>
+			{#if refundTarget.automated_refund_supported === false}
+				<div class="field">
+					<label for="rf-dest">Rekening tujuan pengembalian</label>
+					<input id="rf-dest" class="input" placeholder="Contoh: BCA 1234567890 a.n. Budi" bind:value={refundDest} required />
+				</div>
+			{/if}
+			<div class="field">
+				<label for="rf-reason">Alasan refund</label>
+				<textarea id="rf-reason" class="textarea" rows="2" bind:value={refundReason} required></textarea>
+			</div>
+		</form>
+	{/if}
+	{#snippet footer()}
+		<button type="button" class="btn btn-secondary" onclick={() => { refundTarget = null; refundDest = ''; refundReason = ''; }}>Batal</button>
+		<button type="submit" form="refund-form" class="btn btn-danger" disabled={busy}>
+			{refundTarget?.automated_refund_supported === false ? 'Catat refund manual' : 'Proses refund'}
+		</button>
+	{/snippet}
+</Modal>
+
+<ConfirmDialog
+	open={!!completeRefundTarget}
+	title="Selesaikan refund manual"
+	message={completeRefundTarget ? `Masukkan nomor referensi transfer bank pengembalian dana sebesar ${rupiah(completeRefundTarget.amount)}.` : ''}
+	confirmLabel="Tandai selesai"
 	requireReason
-	reasonLabel="Alasan refund"
+	reasonLabel="Nomor referensi transfer"
 	{busy}
-	onconfirm={submitRefund}
-	onclose={() => (refundTarget = null)}
+	onconfirm={doCompleteManualRefund}
+	onclose={() => (completeRefundTarget = null)}
 />
 
 <ConfirmDialog

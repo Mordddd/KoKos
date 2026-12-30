@@ -28,7 +28,7 @@ Semua endpoint berada di bawah prefix `/api`. Respons dan body menggunakan JSON 
 | `POST` | `/api/auth/login` | Publik | Masuk dengan `{ email, password }`, set cookie sesi |
 | `POST` | `/api/auth/logout` | Autentikasi | Menghapus sesi & cookie |
 | `GET` | `/api/auth/me` | Autentikasi | Profil user aktif & organisasi |
-| `POST` | `/api/auth/password` | Autentikasi | Ganti kata sandi `{ current, new }` |
+| `POST` | `/api/auth/password` | Autentikasi | Ganti kata sandi `{ current, new }`, mencabut seluruh sesi aktif lain & mencatat audit |
 
 ## Dashboard & Pencarian
 
@@ -130,6 +130,11 @@ Semua endpoint berada di bawah prefix `/api`. Respons dan body menggunakan JSON 
 | `GET` | `/api/owner/payments` | Staff+ | Statistik pembayaran online + tabel paginasi `payment_attempts` |
 | `GET` | `/api/owner/payments/{id}` | Staff+ | Detail transaksi, log event webhook, dan riwayat refund |
 | `POST` | `/api/owner/payments/{id}/sync` | Staff+ | Sinkronisasi status langsung ke provider |
-| `POST` | `/api/owner/payments/{id}/refund` | Owner | Proses refund (menyimpan catatan terpisah di `payment_refunds`) |
+| `POST` | `/api/owner/payments/{id}/refund` | Owner | Proses refund (QRIS otomatis / VA `manual_processing` + `destination_account`, idempoten, membuka kembali saldo via `invoice_adjustments`) |
+| `POST` | `/api/owner/refunds/{id}/complete` | Owner | Finalisasi refund manual VA dengan `{ reference }` |
+| `GET` | `/api/owner/webhooks` | Owner | Monitoring event webhook, retry tertunda, dan dead-letter |
+| `POST` | `/api/owner/webhooks/{id}/retry` | Owner | Memicu ulang pemrosesan event webhook terverifikasi |
+| `GET` | `/api/owner/reconciliation/runs` | Staff+ | Riwayat eksekusi sweep rekonsiliasi |
+| `POST` | `/api/owner/reconciliation/run` | Owner | Menjalankan sweep rekonsiliasi manual |
 | `GET` | `/api/owner/payments/reconciliation` | Staff+ | Daftar selisih rekonsiliasi (`open` / `resolved` / `ignored`) |
 | `POST` | `/api/owner/payments/reconciliation/{id}/resolve` | Owner | Selesaikan atau abaikan item rekonsiliasi dengan catatan |

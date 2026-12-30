@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { page } from '$app/stores';
+	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { api, ApiError } from '$lib/api';
 	import { auth } from '$lib/stores/auth.svelte';
@@ -59,7 +59,7 @@
 		account: { id: number; email: string; active: boolean; last_login_at: string | null } | null;
 	};
 
-	const tid = $derived(Number($page.params.id));
+	const tid = $derived(Number(page.params.id));
 	let data = $state<TenantDetail | null>(null);
 	let loading = $state(true);
 	let availRooms = $state<{ id: number; number: string; property_name: string; monthly_rent: number }[]>([]);

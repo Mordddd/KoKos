@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { page as pageStore } from '$app/stores';
+	import { page as pageStore } from '$app/state';
 	import { api, qs } from '$lib/api';
 	import { toast } from '$lib/stores/toast.svelte';
 	import { rupiah, dateId, periodId, currentPeriod } from '$lib/format';
@@ -76,7 +76,7 @@
 	}
 
 	onMount(async () => {
-		const sp = $pageStore.url.searchParams;
+		const sp = pageStore.url.searchParams;
 		if (sp.get('status')) status = sp.get('status') ?? '';
 		properties = await api('/properties');
 		await load();

@@ -1,8 +1,8 @@
-# KoKos Online Payment Flow & Architecture
+# KoKos Online Payment Flow & Architecture (Hardened)
 
-Dokumen ini menjelaskan arsitektur, siklus hidup transaksi, keamanan webhook, dan strategi konkurensi sistem pembayaran online **KoKos** (QRIS Dinamis, Virtual Account, dan Transfer Manual).
+Dokumen ini menjelaskan arsitektur, siklus hidup transaksi, keamanan webhook, reliabilitas retry, konkurensi database, dan model akuntansi sistem pembayaran online **KoKos** (QRIS Dinamis, Virtual Account, dan Transfer Manual).
 
-## 1. Arsitektur Provider-Independent
+## 1. Arsitektur Provider-Independent & Single-Merchant Policy
 
 Seluruh logika bisnis pembayaran dipisahkan dari logika tagihan (`invoices`) melalui trait `PaymentProvider` di `backend/src/payment/provider.rs`:
 
@@ -13,60 +13,67 @@ Tenant Portal / Owner UI
   routes/online_payments.rs
         │
         ▼
-  payment/service.rs  ◄─── Per-invoice async lock + DB transactions
+  payment/service.rs  ◄─── DB write locks (Postgres FOR UPDATE / SQLite BEGIN IMMEDIATE)
         │
         ├── payment/provider.rs (trait PaymentProvider)
-        │     ├── gateways/midtrans.rs     (Midtrans Core API v2: QRIS, BCA/BNI/BRI/Permata/CIMB VA, Mandiri echannel)
+        │     ├── gateways/midtrans.rs     (Midtrans Core API v2: QRIS, VA, Mandiri echannel)
         │     └── gateways/sandbox_sim.rs  (Simulator sandbox, ditolak otomatis di production)
         │
         └── payment/qris/     (Core TLV, CRC16-CCITT, parser, validator, converter static→dynamic)
 ```
 
-- **Midtrans Core API v2** dipilih sebagai integrasi produksi pertama karena mendukung QRIS Dinamis (`qr_string` + expiry), Virtual Account multi-bank (BCA, BNI, BRI, Permata, CIMB, Mandiri echannel), status check API, expire API, refund API, dan verifikasi webhook SHA-512.
-- **QRIS Dinamis Core (`backend/src/payment/qris/`)**: Mengadaptasi algoritma TLV/CRC16/validasi/konversi dari [verssache/qris-dinamis](https://github.com/verssache/qris-dinamis) (lisensi MIT). Untuk pembayaran produksi, KoKos memprioritaskan `qr_string` dari payment gateway; konverter statis→dinamis hanya dipakai untuk utilitas validasi/pengujian dan simulator sandbox — **tidak pernah** dipakai untuk mengklaim pembayaran berhasil.
+- **Midtrans Core API v2** memisahkan kredensial sesuai tujuan:
+  - `PAYMENT_SERVER_KEY`: hanya untuk HTTP Basic Auth API Midtrans.
+  - `PAYMENT_SIGNATURE_SECRET_KEY`: khusus untuk verifikasi SHA-512 webhook (`Settings > Access Keys`).
+  - `PAYMENT_CLIENT_KEY`: opsional untuk identifikasi frontend (tidak pernah dipakai sebagai secret server).
+  - `PAYMENT_MERCHANT_ID`: wajib cocok dengan payload webhook saat mode produksi.
+- **Mode Single-Merchant**: Dalam konfigurasi global saat ini (`PAYMENT_SINGLE_MERCHANT_MODE=true`), satu deployment produksi melayani **satu merchant / satu organisasi utama**. Upaya organisasi tambahan membuat transaksi live akan ditolak eksplisit hingga kredensial per-organisasi dikonfigurasi.
+- **QRIS Dinamis Core (`backend/src/payment/qris/`)**: Mengadaptasi algoritma TLV/CRC16/validasi/konversi dari [verssache/qris-dinamis](https://github.com/verssache/qris-dinamis) (lisensi MIT). Untuk pembayaran produksi, KoKos memprioritaskan `qr_string` dari payment gateway; konverter lokal tidak pernah dipakai untuk mengklaim pembayaran berhasil.
 
-## 2. Siklus Hidup Transaksi (`payment_attempts`)
+## 2. Siklus Hidup Transaksi (`payment_attempts` & `creation_state`)
 
 `payment_attempts` terpisah dari buku besar `payments`:
 
-| Status | Arti |
+| Status efektif API | Arti |
 | --- | --- |
-| `created` | Reservasi saldo dibuat sebelum memanggil API gateway |
-| `pending` | Kode QRIS / VA aktif dan menunggu pembayaran sebelum `expires_at` |
-| `succeeded` | Terverifikasi oleh webhook provider; otomatis tercatat ke tabel `payments` dengan kuitansi `KWT-YYYYMM-XXXX` |
-| `failed` | Gagal saat pembuatan di gateway atau ditolak provider |
-| `expired` | Melewati `expires_at`; reservasi saldo otomatis dilepas |
+| `created` / `pending_provider` | Intent & reservasi saldo sudah tersimpan di DB sebelum HTTP call ke provider |
+| `creation_unknown` | HTTP call timeout/terputus; reservasi **ditahan** dan dipulihkan via `get_payment_status` (tidak membuat tagihan ganda) |
+| `pending` | Kode QRIS / VA aktif menunggu pembayaran sebelum `expires_at` |
+| `succeeded` | Terverifikasi oleh webhook provider; otomatis tercatat ke `payments` dengan kuitansi `KWT-YYYYMM-XXXX` |
+| `failed` | Gagal definitif di provider |
+| `expired` | Melewati `expires_at`; reservasi saldo dilepas |
 | `cancelled` | Dibatalkan oleh penyewa/pengelola; reservasi dilepas |
 | `refunded` | Refund penuh berhasil diproses oleh pemilik (`payment_refunds`) |
 
-## 3. Proteksi Konkurensi & Idempotensi
+## 3. Proteksi Konkurensi Database-Level & Idempotensi
 
-1. **Per-Invoice Async Lock**: `PaymentService` mengunci operasi pembuatan transaksi, pembatalan, sinkronisasi, dan penyelesaian webhook per `invoice_id` sehingga aman di SQLite maupun PostgreSQL.
-2. **Reservasi Saldo**: Saat membuat transaksi baru, backend menghitung `available = remaining - SUM(pending attempts)`. Dua request bersamaan untuk nominal penuh menghasilkan tepat `1 × 200 OK` dan `1 × 409 Conflict`.
-3. **Idempotency Key**: `payment_attempts.idempotency_key` bersifat `UNIQUE`. Request ulang dengan kunci sama mengembalikan transaksi yang sama tanpa memanggil gateway dua kali.
-4. **Deduplikasi Webhook**: `payment_webhook_events` memiliki constraint `UNIQUE (provider, provider_event_id)`. Pengiriman ulang webhook mengembalikan `200 OK` dengan `duplicate: true`.
-5. **Indeks Unik Buku Besar**: `idx_payments_attempt` mencegah satu `payment_attempt_id` tercatat lebih dari sekali di tabel `payments`.
+1. **Database-Level Locking**: `db::begin_write_tx` + `db::lock_invoice` menggantikan kunci mutex lokal proses:
+   - **PostgreSQL**: transaksi standar + `SELECT id FROM invoices WHERE id = $1 FOR UPDATE`.
+   - **SQLite**: `BEGIN IMMEDIATE` dengan retry terbatas untuk `SQLITE_BUSY` + `busy_timeout = 5000`.
+2. **Reservasi Saldo**: `available = effective_total - paid - SUM(pending attempts)`.
+3. **Stable Idempotency Key**: Frontend menyimpan kunci idempoten stabil di `sessionStorage` per intent pembayaran (`invoice_id + method + bank + amount`). Retry jaringan tidak pernah membuat kunci baru (`Date.now()` sudah dihapus).
+4. **Isolasi Sandbox vs Production**: `payments.payment_env` dan `is_test` memisahkan dana uji dari dana nyata. Di mode produksi, semua query saldo tagihan, dashboard, laporan, pengingat, dan ekspor CSV mengecualikan `is_test = 1`, dan webhook sandbox ditolak.
 
-## 4. Keamanan Webhook
+## 4. Webhook Security & Durable Retry Pipeline
 
-Endpoint `POST /api/webhooks/payments/{provider}` dipasang di luar middleware CSRF karena autentikasinya menggunakan tanda tangan kriptografis provider:
+Endpoint `POST /api/webhooks/payments/{provider}` memverifikasi signature secara kriptografis:
 
-- **Midtrans**: `SHA512(order_id + status_code + gross_amount + server_key)` dibandingkan dengan *constant-time comparison* (`subtle::ConstantTimeEq`). `merchant_id`, `currency` (`IDR`), dan `gross_amount` (parsing string desimal tanpa float) wajib cocok.
-- **Sandbox Simulator**: `HMAC-SHA256` pada header `X-Kosan-Signature` menggunakan `PAYMENT_WEBHOOK_SECRET`.
-- Webhook dengan signature tidak valid dicatat dengan `signature_verified = 0` dan ditolak `401 Unauthorized`.
+- **Midtrans**: `SHA512(order_id + status_code + gross_amount + PAYMENT_SIGNATURE_SECRET_KEY)` dengan *constant-time comparison*, validasi 3-digit `status_code`, `merchant_id`, `currency == "IDR"`, whitelist `transaction_status`, dan aturan ketat `capture` (`fraud_status == "accept"` hanya untuk metode kartu; QRIS/VA wajib `settlement`).
+- **Siklus Event (`payment_webhook_events`)**:
+  - `received` → `processing` (klaim atomik dengan `processing_started_at` untuk pemulihan worker crash) → `processed`.
+  - Kegagalan transien → `retryable` dengan *exponential backoff + jitter* (`next_retry_at`). Worker latar belakang memproses ulang otomatis tiap 30 detik.
+  - Melebihi batas percobaan (8×) atau error permanen/signature tidak valid → `failed_permanent` (*dead-letter*). Pemilik dapat meninjau dan memicu ulang event terverifikasi lewat `GET /api/owner/webhooks` & `POST /api/owner/webhooks/{id}/retry`.
 
-## 5. Penanganan Selisih & Rekonsiliasi (`payment_reconciliations`)
+## 5. Buku Besar Penyesuaian, Refund & Carry-Forward
 
-Jika terjadi anomali, transaksi tidak pernah hilang diam-diam atau membuat saldo tagihan salah:
+- **`invoice_adjustments`** (signed integer Rupiah): mencatat penyesuaian eksplisit tanpa menulis ulang snapshot tagihan terbit:
+  - `refund_reopen`: membuka kembali kewajiban tagihan sebesar refund yang berhasil.
+  - `void_carry_forward`: menyinkronkan saldo tagihan periode lanjutan saat pembayaran periode lama dibatalkan (`void`).
+- **`customer_credits`**: mencatat kewajiban kredit penyewa ketika terjadi `overpayment_conflict` sehingga dana masuk tidak pernah hilang diam-diam.
+- **Kebijakan Refund Midtrans**:
+  - **QRIS**: mendukung refund otomatis via API (`refund_method = 'gateway'`) dengan `idempotency_key` dan pemulihan `creation_unknown`.
+  - **Virtual Account / Bank Transfer**: Midtrans tidak mendukung refund API otomatis → masuk alur `manual_processing` (`refund_method = 'manual'`) yang wajib menyertakan rekening tujuan dan konfirmasi referensi transfer oleh pemilik (`POST /api/owner/refunds/{id}/complete`).
 
-- `amount_mismatch`: Nominal/mata uang webhook berbeda dari transaksi — tidak diselesaikan otomatis, masuk antrean rekonsiliasi.
-- `late_payment_after_expiry`: Pembayaran masuk setelah kedaluwarsa/dibatalkan. Jika sisa tagihan masih cukup, otomatis tercatat dan tetap diberi flag rekonsiliasi.
-- `overpayment_conflict`: Pembayaran masuk melebihi sisa tagihan saat ini — ditahan untuk ditinjau/refund oleh pemilik.
-- `orphan_webhook`: Webhook diterima untuk referensi transaksi yang tidak ditemukan.
+## 6. Rekonsiliasi Latar Belakang
 
-## 6. Refund & Pemisahan Mode Sandbox
-
-- Refund hanya dapat dipicu oleh peran `owner` (`POST /api/owner/payments/{id}/refund`).
-- Pembayaran asli di tabel `payments` **tidak pernah dihapus**; refund dicatat terpisah di `payment_refunds`.
-- `PAYMENT_PROVIDER=sandbox_sim` akan **ditolak saat startup** bila `PAYMENT_ENVIRONMENT=production`.
-- Endpoint simulasi `POST /api/sandbox/simulate-webhook` mengembalikan `404` di luar mode sandbox simulator.
+Worker rekonsiliasi berjalan setiap 5 menit (dan dapat dipicu manual oleh pemilik lewat `POST /api/owner/reconciliation/run`), mencatat riwayat di `reconciliation_runs`, serta mendeteksi transaksi `succeeded` tanpa entri `payments`, `creation_unknown` menggantung, dan anomali `is_test = 1` di produksi tanpa mengubah catatan ambigu secara otomatis.

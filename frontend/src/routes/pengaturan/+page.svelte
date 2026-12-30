@@ -27,6 +27,8 @@
 		provider: string;
 		environment: string;
 		configured: boolean;
+		signature_key_configured?: boolean;
+		single_merchant_mode?: boolean;
 		enable_qris: boolean;
 		enable_bank_transfer: boolean;
 		enable_manual_transfer: boolean;
@@ -209,6 +211,7 @@
 				</div>
 				<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;font-size:13px">
 					<div><span class="muted">Provider</span><div class="mono" style="font-weight:500">{gateway.provider}</div></div>
+					<div><span class="muted">Kunci signature webhook</span><div style="font-weight:500">{gateway.signature_key_configured ? 'Terpasang' : 'Belum diisi'}</div></div>
 					<div><span class="muted">QRIS Dinamis</span><div style="font-weight:500">{gateway.enable_qris ? 'Aktif' : 'Nonaktif'}</div></div>
 					<div><span class="muted">Virtual Account</span><div style="font-weight:500">{gateway.enable_bank_transfer ? 'Aktif' : 'Nonaktif'}</div></div>
 					<div><span class="muted">Batas bayar</span><div class="mono" style="font-weight:500">{gateway.default_expiry_minutes} menit</div></div>

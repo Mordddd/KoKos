@@ -14,7 +14,7 @@ Kosan adalah aplikasi web manajemen dan penagihan rumah kos untuk pemilik, staf 
 - **Pengingat WhatsApp**: Daftar tagihan jatuh tempo/terlambat dengan templat pesan yang bisa disesuaikan, tombol salin teks, dan tautan `wa.me` siap kirim (riwayat tercatat tanpa mengklaim pengiriman otomatis).
 - **Laporan & Ekspor CSV**: Ringkasan pemasukan, pengeluaran, laba bersih, metode pembayaran, okupansi, riwayat penyewa, serta unduhan CSV (`bulanan`, `tagihan`, `pembayaran`, `pengeluaran`, `penyewa`).
 - **Portal Penyewa**: Antarmuka sederhana khusus penyewa dengan isolasi data ketat di backend (melihat tagihan sendiri, instruksi bayar, unggah bukti transfer, dan riwayat kuitansi).
-- **Keamanan**: Password di-hash menggunakan Argon2, sesi berbasis cookie `HttpOnly` + `SameSite=Lax` (token di-hash SHA-256 di DB), proteksi CSRF via header `X-Requested-With`, rate-limit login sederhana, dan RBAC (`owner`, `staff`, `tenant`).
+- **Keamanan**: Password di-hash menggunakan Argon2, sesi berbasis cookie `HttpOnly` + `SameSite=Lax` (token di-hash SHA-256 di DB), pencabutan sesi aktif lain saat ganti/reset sandi, proteksi CSRF via header `X-Requested-With`, rate-limiter terbatas (IP + email + unggahan), validasi magic-byte + decode & re-encode gambar bukti bayar, dan RBAC (`owner`, `staff`, `tenant`).
 
 ## Arsitektur
 
@@ -74,7 +74,13 @@ Buka `http://127.0.0.1:8080`.
    STATIC_DIR=/path/to/frontend/build
    UPLOAD_DIR=/var/lib/kosan/uploads
    COOKIE_SECURE=true
-   SEED_DEMO=0
+   SEED_DEMO=false
+   PAYMENT_ENVIRONMENT=production
+   PAYMENT_PROVIDER=midtrans
+   PAYMENT_SERVER_KEY=...
+   PAYMENT_SIGNATURE_SECRET_KEY=...
+   PAYMENT_MERCHANT_ID=...
+   PAYMENT_SINGLE_MERCHANT_MODE=true
    ```
 3. Migrasi PostgreSQL dijalankan otomatis saat server pertama kali menyala.
 

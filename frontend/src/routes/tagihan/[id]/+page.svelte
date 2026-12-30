@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { page } from '$app/stores';
+	import { page } from '$app/state';
 	import { api, ApiError } from '$lib/api';
 	import { auth } from '$lib/stores/auth.svelte';
 	import { toast } from '$lib/stores/toast.svelte';
@@ -70,7 +70,7 @@
 		activity: { action: string; detail: string; by: string | null; created_at: string }[];
 	};
 
-	const invId = $derived(Number($page.params.id));
+	const invId = $derived(Number(page.params.id));
 	let data = $state<InvoiceDetail | null>(null);
 	let loading = $state(true);
 

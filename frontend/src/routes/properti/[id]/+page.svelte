@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { page } from '$app/stores';
+	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { api, ApiError } from '$lib/api';
 	import { auth } from '$lib/stores/auth.svelte';
@@ -63,7 +63,7 @@
 		water: MeterSlot;
 	};
 
-	const propId = $derived(Number($page.params.id));
+	const propId = $derived(Number(page.params.id));
 	let prop = $state<Property | null>(null);
 	let rooms = $state<Room[]>([]);
 	let thisMonth = $state({ period: '', billed: 0, collected: 0 });

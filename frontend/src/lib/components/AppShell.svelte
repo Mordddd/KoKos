@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import { page } from '$app/stores';
+	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { api, qs } from '$lib/api';
 	import { auth } from '$lib/stores/auth.svelte';
@@ -59,7 +59,7 @@
 	];
 
 	const hideTopCta = $derived(
-		$page.url.pathname === '/' || $page.url.pathname === '/tagihan'
+		page.url.pathname === '/' || page.url.pathname === '/tagihan'
 	);
 
 	function isActive(href: string, pathname: string): boolean {
@@ -77,7 +77,7 @@
 	}
 
 	$effect(() => {
-		$page.url.pathname;
+		page.url.pathname;
 		mobileOpen = false;
 		searchOpen = false;
 		if (auth.isStaff) loadUnread();
@@ -164,7 +164,7 @@
 				<div class="nav-group">
 					<div class="nav-label">{group.label}</div>
 					{#each group.items as item}
-						{@const active = isActive(item.href, $page.url.pathname)}
+						{@const active = isActive(item.href, page.url.pathname)}
 						<a href={item.href} class="nav-item" class:active>
 							<Icon name={item.icon} size={18} />
 							<span class="nav-text">{item.label}</span>
@@ -314,7 +314,7 @@
 			{ href: '/pembayaran', label: 'Bayar', icon: 'wallet' as const },
 			{ href: '/penyewa', label: 'Penyewa', icon: 'users' as const }
 		] as item}
-			{@const active = isActive(item.href, $page.url.pathname)}
+			{@const active = isActive(item.href, page.url.pathname)}
 			<a href={item.href} class="mob-item" class:active>
 				<Icon name={item.icon} size={20} />
 				<span>{item.label}</span>

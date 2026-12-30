@@ -5,7 +5,7 @@
 	addCollection(solarData as never);
 
 	type Props = {
-		name: keyof typeof solarData.icons;
+		name: keyof typeof solarData.icons & string;
 		size?: number;
 		class?: string;
 	};

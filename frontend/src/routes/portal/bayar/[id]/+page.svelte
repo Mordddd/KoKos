@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
-	import { page } from '$app/stores';
+	import { page } from '$app/state';
 	import { api, ApiError } from '$lib/api';
 	import { toast } from '$lib/stores/toast.svelte';
 	import { rupiah, dateId, periodId, methodLabel } from '$lib/format';
@@ -39,7 +39,16 @@
 		amount: number;
 		provider_fee: number;
 		total_amount: number;
-		status: 'created' | 'pending' | 'succeeded' | 'failed' | 'expired' | 'cancelled' | 'refunded';
+		status:
+			| 'created'
+			| 'pending_provider'
+			| 'creation_unknown'
+			| 'pending'
+			| 'succeeded'
+			| 'failed'
+			| 'expired'
+			| 'cancelled'
+			| 'refunded';
 		provider_reference: string;
 		merchant_name: string | null;
 		qr_payload: string | null;
@@ -70,7 +79,7 @@
 		};
 	};
 
-	const invId = $derived(Number($page.params.id));
+	const invId = $derived(Number(page.params.id));
 
 	let loading = $state(true);
 	let inv = $state<InvDetail['invoice'] | null>(null);
@@ -114,7 +123,12 @@
 
 	function startTimers() {
 		stopTimers();
-		if (!activeAttempt || activeAttempt.status !== 'pending') return;
+		if (
+			!activeAttempt ||
+			!['pending', 'created', 'pending_provider', 'creation_unknown'].includes(activeAttempt.status)
+		) {
+			return;
+		}
 		countdown = Math.max(0, activeAttempt.remaining_seconds);
 		countdownTimer = setInterval(() => {
 			if (countdown > 0) countdown -= 1;
@@ -124,10 +138,46 @@
 		}, 1000);
 		pollTimer = setInterval(() => {
 			if (document.hidden) return;
-			if (activeAttempt && activeAttempt.status === 'pending') {
+			if (
+				activeAttempt &&
+				['pending', 'created', 'pending_provider', 'creation_unknown'].includes(activeAttempt.status)
+			) {
 				checkStatus();
 			}
 		}, 4000);
+	}
+
+	function intentStorageKey(invoiceId: number, method: string, bank: string, amount: number): string {
+		return `kokos_idem_${invoiceId}_${method}_${method === 'bank_transfer' ? bank : 'na'}_${amount}`;
+	}
+
+	function getOrCreateStableIdemKey(invoiceId: number, method: string, bank: string, amount: number): string {
+		const storageKey = intentStorageKey(invoiceId, method, bank, amount);
+		try {
+			const existing = sessionStorage.getItem(storageKey);
+			if (existing) return existing;
+			const rand =
+				typeof crypto !== 'undefined' && 'randomUUID' in crypto
+					? crypto.randomUUID()
+					: `${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
+			const created = `ui-${invoiceId}-${rand}`;
+			sessionStorage.setItem(storageKey, created);
+			return created;
+		} catch {
+			return `ui-${invoiceId}-${method}-${amount}`;
+		}
+	}
+
+	function clearIntentIdemKeys(invoiceId: number) {
+		try {
+			const prefix = `kokos_idem_${invoiceId}_`;
+			for (let i = sessionStorage.length - 1; i >= 0; i--) {
+				const k = sessionStorage.key(i);
+				if (k && k.startsWith(prefix)) sessionStorage.removeItem(k);
+			}
+		} catch {
+			// ignore storage restrictions
+		}
 	}
 
 	async function loadAll() {
@@ -149,7 +199,9 @@
 			} else if (!metRes.enable_qris && !metRes.enable_bank_transfer) {
 				selectedMethod = 'manual';
 			}
-			const open = attempts.find((a) => a.status === 'pending' || a.status === 'created');
+			const open = attempts.find((a) =>
+				['pending', 'created', 'pending_provider', 'creation_unknown'].includes(a.status)
+			);
 			if (open) {
 				activeAttempt = open;
 				startTimers();
@@ -168,7 +220,7 @@
 		if (!inv || selectedMethod === 'manual') return;
 		busy = true;
 		try {
-			const idemKey = `ui-${inv.id}-${selectedMethod}-${selectedBank}-${payAmount}-${Date.now()}`;
+			const idemKey = getOrCreateStableIdemKey(inv.id, selectedMethod, selectedBank, Number(payAmount));
 			const res = await api<Attempt>(`/invoices/${inv.id}/payment-attempts`, {
 				method: 'POST',
 				body: {
@@ -207,8 +259,9 @@
 				receipt_number: st.receipt_number
 			};
 			countdown = Math.max(0, st.remaining_seconds);
-			if (st.status !== 'pending' && st.status !== 'created') {
+			if (!['pending', 'created', 'pending_provider', 'creation_unknown'].includes(st.status)) {
 				stopTimers();
+				clearIntentIdemKeys(invId);
 				if (st.status === 'succeeded') {
 					toast.ok('Pembayaran berhasil diverifikasi');
 					const invRes = await api<InvDetail>(`/invoices/${invId}`);
@@ -228,6 +281,7 @@
 		try {
 			await api(`/payment-attempts/${activeAttempt.id}/cancel`, { method: 'POST' });
 			stopTimers();
+			clearIntentIdemKeys(invId);
 			activeAttempt = null;
 			toast.ok('Transaksi dibatalkan. Anda dapat memilih metode lain.');
 		} catch (err) {
@@ -333,6 +387,28 @@
 						<span>Lihat / cetak kuitansi</span>
 					</a>
 					<a href="/portal" class="btn btn-primary">Kembali ke portal</a>
+				</div>
+			</section>
+		{:else if activeAttempt && (activeAttempt.status === 'pending_provider' || activeAttempt.status === 'creation_unknown')}
+			<!-- Uncertain Provider Creation State (prevents duplicate charges on timeout) -->
+			<section class="glass-panel state-card enter">
+				<div class="st-ico" style="background:var(--pending-soft);color:var(--pending)">
+					<Icon name="clock" size={28} />
+				</div>
+				<h2>Memastikan status transaksi dengan penyedia pembayaran</h2>
+				<p class="secondary" style="max-width:460px">
+					Koneksi ke gateway sempat terputus saat membuat transaksi
+					<span class="mono">{activeAttempt.provider_reference}</span>.
+					Demi keamanan, sistem menahan pembuatan kode baru agar tidak terjadi tagihan ganda.
+				</p>
+				<div class="ok-actions">
+					<button type="button" class="btn btn-primary" onclick={checkStatus} disabled={checking}>
+						<Icon name="refresh" size={16} />
+						<span>{checking ? 'Memeriksa...' : 'Cek status sekarang'}</span>
+					</button>
+					<button type="button" class="btn btn-secondary" onclick={cancelCurrent} disabled={busy}>
+						Batalkan percobaan
+					</button>
 				</div>
 			</section>
 		{:else if activeAttempt && (activeAttempt.status === 'pending' || activeAttempt.status === 'created')}

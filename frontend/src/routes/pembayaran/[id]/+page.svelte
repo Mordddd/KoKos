@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { page } from '$app/stores';
+	import { page } from '$app/state';
 	import { api } from '$lib/api';
 	import { auth } from '$lib/stores/auth.svelte';
 	import { toast } from '$lib/stores/toast.svelte';
@@ -31,7 +31,7 @@
 		organization: { name: string; phone: string | null; address: string | null };
 	};
 
-	const pid = $derived(Number($page.params.id));
+	const pid = $derived(Number(page.params.id));
 	let data = $state<PayDetail | null>(null);
 	let loading = $state(true);
 	let voidOpen = $state(false);

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { page as pageStore } from '$app/stores';
+	import { page as pageStore } from '$app/state';
 	import { api } from '$lib/api';
 	import { toast } from '$lib/stores/toast.svelte';
 	import { rupiah, dateId, dateTimeId } from '$lib/format';
@@ -52,7 +52,7 @@
 	}
 
 	onMount(() => {
-		const t = $pageStore.url.searchParams.get('tab');
+		const t = pageStore.url.searchParams.get('tab');
 		if (t === 'reminders' || t === 'activity') tab = t;
 		loadAll();
 	});
