@@ -73,6 +73,46 @@ impl AttemptStatus {
     }
 }
 
+/// Effective lifecycle state exposed by the API (combines `status` and `creation_state`
+/// without breaking existing SQLite foreign keys on `payment_attempts`).
+pub fn effective_attempt_status(status: &str, creation_state: &str) -> String {
+    if status == "created" {
+        match creation_state {
+            "pending_provider" => return "pending_provider".into(),
+            "creation_unknown" => return "creation_unknown".into(),
+            _ => {}
+        }
+    }
+    status.to_string()
+}
+
+/// Explicit refund workflow lifecycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefundWorkflowStatus {
+    Requested,
+    PendingProvider,
+    CreationUnknown,
+    Succeeded,
+    Failed,
+    Rejected,
+    ManualProcessing,
+}
+
+impl RefundWorkflowStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Requested => "requested",
+            Self::PendingProvider => "pending_provider",
+            Self::CreationUnknown => "creation_unknown",
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::Rejected => "rejected",
+            Self::ManualProcessing => "manual_processing",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BankOption {
     pub code: String,

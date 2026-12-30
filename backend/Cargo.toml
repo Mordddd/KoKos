@@ -26,6 +26,7 @@ async-trait = "0.1"
 base64 = "0.22"
 hmac = "0.12"
 subtle = "2"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

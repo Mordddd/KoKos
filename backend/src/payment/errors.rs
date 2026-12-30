@@ -8,6 +8,8 @@ pub enum PaymentError {
     InvalidRequest(String),
     #[error("Provider pembayaran mengembalikan kesalahan: {0}")]
     Provider(String),
+    #[error("Koneksi atau respons provider tidak pasti (timeout): {0}")]
+    TimeoutOrNetwork(String),
     #[error("Signature webhook tidak valid")]
     InvalidSignature,
     #[error("Payload webhook tidak valid: {0}")]
@@ -16,6 +18,8 @@ pub enum PaymentError {
     InvalidAmount(String),
     #[error("Metode pembayaran tidak didukung: {0}")]
     UnsupportedMethod(String),
+    #[error("Refund otomatis tidak didukung untuk metode ini: {0}")]
+    UnsupportedRefund(String),
     #[error("Transaksi tidak ditemukan di provider")]
     NotFound,
 }

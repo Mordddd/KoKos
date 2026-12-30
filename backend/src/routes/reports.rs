@@ -56,6 +56,12 @@ pub async fn summary(
     let today_s = today.format("%Y-%m-%d").to_string();
     let ytd_from = format!("{:04}-01-01", today.year());
 
+    let is_prod = st.is_production();
+    let pay_f = crate::billing::env_filter("pay", is_prod);
+    let pay_plain_f = crate::billing::env_filter("", is_prod);
+    let eff_total = crate::billing::effective_total_sql("i", is_prod);
+    let paid_sum = crate::billing::paid_sum_sql("i", is_prod);
+
     // Income within range
     let mut inc_q = Qb::new(
         "SELECT COALESCE(CAST(SUM(pay.amount) AS BIGINT), 0) FROM payments pay \
@@ -63,7 +69,7 @@ pub async fn summary(
          WHERE pay.organization_id = ",
     );
     inc_q.bind_i(user.org_id);
-    inc_q.push(" AND pay.voided_at IS NULL AND pay.paid_at >= ").bind_s(&from);
+    inc_q.push(&format!(" AND pay.voided_at IS NULL{pay_f} AND pay.paid_at >= ")).bind_s(&from);
     inc_q.push(" AND pay.paid_at <= ").bind_s(&to);
     if let Some(pid) = p.property_id {
         inc_q.push(" AND i.property_id = ").bind_i(pid);
@@ -77,7 +83,7 @@ pub async fn summary(
          WHERE pay.organization_id = ",
     );
     ytd_q.bind_i(user.org_id);
-    ytd_q.push(" AND pay.voided_at IS NULL AND pay.paid_at >= ").bind_s(&ytd_from);
+    ytd_q.push(&format!(" AND pay.voided_at IS NULL{pay_f} AND pay.paid_at >= ")).bind_s(&ytd_from);
     ytd_q.push(" AND pay.paid_at <= ").bind_s(&today_s);
     if let Some(pid) = p.property_id {
         ytd_q.push(" AND i.property_id = ").bind_i(pid);
@@ -106,11 +112,13 @@ pub async fn summary(
     out_q.push(" AND total > paid THEN total - paid ELSE 0 END) AS BIGINT), 0), \
          COALESCE(CAST(SUM(CASE WHEN due_date < ");
     out_q.bind_s(&today_s);
-    out_q.push(" AND total > paid THEN 1 ELSE 0 END) AS BIGINT), 0) \
+    out_q.push(&format!(
+        " AND total > paid THEN 1 ELSE 0 END) AS BIGINT), 0) \
          FROM ( \
-           SELECT i.total, i.due_date, i.property_id, \
-             COALESCE((SELECT CAST(SUM(pp.amount) AS BIGINT) FROM payments pp WHERE pp.invoice_id = i.id AND pp.voided_at IS NULL), 0) AS paid \
-           FROM invoices i WHERE i.organization_id = ");
+           SELECT {eff_total} AS total, i.due_date, i.property_id, \
+             {paid_sum} AS paid \
+           FROM invoices i WHERE i.organization_id = "
+    ));
     out_q.bind_i(user.org_id);
     out_q.push(" AND i.status = 'issued'");
     if let Some(pid) = p.property_id {
@@ -139,7 +147,7 @@ pub async fn summary(
          WHERE pay.organization_id = ",
     );
     m_pay_q.bind_i(user.org_id);
-    m_pay_q.push(" AND pay.voided_at IS NULL AND pay.paid_at >= ").bind_s(&from);
+    m_pay_q.push(&format!(" AND pay.voided_at IS NULL{pay_f} AND pay.paid_at >= ")).bind_s(&from);
     m_pay_q.push(" AND pay.paid_at <= ").bind_s(&to);
     if let Some(pid) = p.property_id {
         m_pay_q.push(" AND i.property_id = ").bind_i(pid);
@@ -207,7 +215,7 @@ pub async fn summary(
          WHERE pay.organization_id = ",
     );
     method_q.bind_i(user.org_id);
-    method_q.push(" AND pay.voided_at IS NULL AND pay.paid_at >= ").bind_s(&from);
+    method_q.push(&format!(" AND pay.voided_at IS NULL{pay_f} AND pay.paid_at >= ")).bind_s(&from);
     method_q.push(" AND pay.paid_at <= ").bind_s(&to);
     if let Some(pid) = p.property_id {
         method_q.push(" AND i.property_id = ").bind_i(pid);
@@ -272,25 +280,29 @@ pub async fn summary(
         .collect();
 
     // Tenant payment history summary
-    let mut th_q = Qb::new(
+    let mut th_q = Qb::new(&format!(
         "SELECT t.id, t.name, COALESCE(r.number, '-') AS room_number, COALESCE(p.name, '-') AS property_name, \
-         COALESCE((SELECT CAST(SUM(i.total) AS BIGINT) FROM invoices i WHERE i.tenant_id = t.id AND i.status = 'issued'",
-    );
+         COALESCE((SELECT CAST(SUM({eff_total}) AS BIGINT) FROM invoices i WHERE i.tenant_id = t.id AND i.status = 'issued'"
+    ));
     if let Some(pid) = p.property_id {
         th_q.push(" AND i.property_id = ").bind_i(pid);
     }
-    th_q.push("), 0) AS billed, \
-         COALESCE((SELECT CAST(SUM(pay.amount) AS BIGINT) FROM payments pay JOIN invoices i ON i.id = pay.invoice_id WHERE i.tenant_id = t.id AND i.status = 'issued' AND pay.voided_at IS NULL");
+    th_q.push(&format!(
+        "), 0) AS billed, \
+         COALESCE((SELECT CAST(SUM(pay.amount) AS BIGINT) FROM payments pay JOIN invoices i ON i.id = pay.invoice_id WHERE i.tenant_id = t.id AND i.status = 'issued' AND pay.voided_at IS NULL{pay_f}"
+    ));
     if let Some(pid) = p.property_id {
         th_q.push(" AND i.property_id = ").bind_i(pid);
     }
-    th_q.push("), 0) AS paid, \
-         (SELECT MAX(pay.paid_at) FROM payments pay JOIN invoices i ON i.id = pay.invoice_id WHERE i.tenant_id = t.id AND pay.voided_at IS NULL) AS last_paid_at \
+    th_q.push(&format!(
+        "), 0) AS paid, \
+         (SELECT MAX(pay.paid_at) FROM payments pay JOIN invoices i ON i.id = pay.invoice_id WHERE i.tenant_id = t.id AND pay.voided_at IS NULL{pay_f}) AS last_paid_at \
          FROM tenants t \
          LEFT JOIN room_assignments a ON a.tenant_id = t.id AND a.active = 1 \
          LEFT JOIN rooms r ON r.id = a.room_id \
          LEFT JOIN properties p ON p.id = r.property_id \
-         WHERE t.organization_id = ");
+         WHERE t.organization_id = "
+    ));
     th_q.bind_i(user.org_id);
     th_q.push(" AND t.archived_at IS NULL");
     if let Some(pid) = p.property_id {
@@ -362,12 +374,12 @@ pub async fn summary(
     .fetch_one(&st.db)
     .await?;
 
-    let by_provider_rows: Vec<(String, i64, i64, i64)> = sqlx::query_as(
+    let by_provider_rows: Vec<(String, i64, i64, i64)> = sqlx::query_as(&format!(
         "SELECT COALESCE(provider, 'manual'), COUNT(*), COALESCE(CAST(SUM(amount) AS BIGINT), 0), \
          COALESCE(CAST(SUM(provider_fee) AS BIGINT), 0) \
-         FROM payments WHERE organization_id = $1 AND voided_at IS NULL AND paid_at >= $2 AND paid_at <= $3 \
-         GROUP BY COALESCE(provider, 'manual') ORDER BY 3 DESC",
-    )
+         FROM payments WHERE organization_id = $1 AND voided_at IS NULL{pay_plain_f} AND paid_at >= $2 AND paid_at <= $3 \
+         GROUP BY COALESCE(provider, 'manual') ORDER BY 3 DESC"
+    ))
     .bind(user.org_id)
     .bind(&from)
     .bind(&to)
@@ -448,6 +460,10 @@ pub async fn export(
     let (from, to) = resolve_range(&p);
     let mut out = String::from("\u{FEFF}"); // UTF-8 BOM for Excel Indonesia
 
+    let is_prod = st.is_production();
+    let pay_f = crate::billing::env_filter("pay", is_prod);
+    let eff_total = crate::billing::effective_total_sql("i", is_prod);
+    let paid_sum = crate::billing::paid_sum_sql("i", is_prod);
     match kind.as_str() {
         "invoices" => {
             out.push_str(&csv_row(&[
@@ -455,12 +471,11 @@ pub async fn export(
                 "Kamar".into(), "Jatuh Tempo".into(), "Status".into(),
                 "Subtotal".into(), "Diskon".into(), "Total".into(), "Terbayar".into(), "Sisa".into(),
             ]));
-            let mut q = Qb::new(
+            let mut q = Qb::new(&format!(
                 "SELECT number, period, tenant_name, property_name, room_number, due_date, status, \
-                 subtotal, discount, total, \
-                 COALESCE((SELECT CAST(SUM(pp.amount) AS BIGINT) FROM payments pp WHERE pp.invoice_id = i.id AND pp.voided_at IS NULL), 0) AS paid \
-                 FROM invoices i WHERE i.organization_id = ",
-            );
+                 subtotal, discount, {eff_total}, {paid_sum} AS paid \
+                 FROM invoices i WHERE i.organization_id = "
+            ));
             q.bind_i(user.org_id);
             q.push(" AND i.issue_date >= ").bind_s(&from);
             q.push(" AND i.issue_date <= ").bind_s(&to);
@@ -491,7 +506,7 @@ pub async fn export(
                  FROM payments pay JOIN invoices i ON i.id = pay.invoice_id WHERE pay.organization_id = ",
             );
             q.bind_i(user.org_id);
-            q.push(" AND pay.paid_at >= ").bind_s(&from);
+            q.push(&format!("{pay_f} AND pay.paid_at >= ")).bind_s(&from);
             q.push(" AND pay.paid_at <= ").bind_s(&to);
             if let Some(pid) = p.property_id {
                 q.push(" AND i.property_id = ").bind_i(pid);
@@ -532,17 +547,17 @@ pub async fn export(
                 "Nama".into(), "Telepon".into(), "Email".into(), "Properti".into(),
                 "Kamar".into(), "Tanggal Masuk".into(), "Sewa Bulanan".into(), "Tunggakan".into(),
             ]));
-            let rows: Vec<(String, String, String, String, String, String, i64, i64)> = sqlx::query_as(
+            let rows: Vec<(String, String, String, String, String, String, i64, i64)> = sqlx::query_as(&format!(
                 "SELECT t.name, COALESCE(t.phone, ''), COALESCE(t.email, ''), COALESCE(p.name, ''), \
                  COALESCE(r.number, ''), COALESCE(a.start_date, ''), COALESCE(a.rent_amount, 0), \
-                 COALESCE((SELECT CAST(SUM(i.total - COALESCE((SELECT SUM(pp.amount) FROM payments pp WHERE pp.invoice_id = i.id AND pp.voided_at IS NULL), 0)) AS BIGINT) \
+                 COALESCE((SELECT CAST(SUM({eff_total} - {paid_sum}) AS BIGINT) \
                    FROM invoices i WHERE i.tenant_id = t.id AND i.status = 'issued'), 0) \
                  FROM tenants t \
                  LEFT JOIN room_assignments a ON a.tenant_id = t.id AND a.active = 1 \
                  LEFT JOIN rooms r ON r.id = a.room_id \
                  LEFT JOIN properties p ON p.id = r.property_id \
-                 WHERE t.organization_id = $1 AND t.archived_at IS NULL ORDER BY t.name",
-            )
+                 WHERE t.organization_id = $1 AND t.archived_at IS NULL ORDER BY t.name"
+            ))
             .bind(user.org_id)
             .fetch_all(&st.db)
             .await?;

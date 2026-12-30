@@ -62,20 +62,26 @@ pub async fn overview(State(st): State<AppState>, user: CurrentUser) -> AppResul
     let prev_from = prev.first_day().format("%Y-%m-%d").to_string();
     let prev_to = prev.last_day().format("%Y-%m-%d").to_string();
 
-    let collected_this_month: i64 = sqlx::query_scalar(
+    let is_prod = st.is_production();
+    let pay_f = billing::env_filter("", is_prod);
+    let pay_p_f = billing::env_filter("p", is_prod);
+    let eff_total = billing::effective_total_sql("i", is_prod);
+    let paid_sum = billing::paid_sum_sql("i", is_prod);
+
+    let collected_this_month: i64 = sqlx::query_scalar(&format!(
         "SELECT COALESCE(CAST(SUM(amount) AS BIGINT), 0) FROM payments \
-         WHERE organization_id = $1 AND voided_at IS NULL AND paid_at >= $2 AND paid_at <= $3",
-    )
+         WHERE organization_id = $1 AND voided_at IS NULL AND paid_at >= $2 AND paid_at <= $3{pay_f}"
+    ))
     .bind(user.org_id)
     .bind(&cur_from)
     .bind(&cur_to)
     .fetch_one(&st.db)
     .await?;
 
-    let collected_prev_month: i64 = sqlx::query_scalar(
+    let collected_prev_month: i64 = sqlx::query_scalar(&format!(
         "SELECT COALESCE(CAST(SUM(amount) AS BIGINT), 0) FROM payments \
-         WHERE organization_id = $1 AND voided_at IS NULL AND paid_at >= $2 AND paid_at <= $3",
-    )
+         WHERE organization_id = $1 AND voided_at IS NULL AND paid_at >= $2 AND paid_at <= $3{pay_f}"
+    ))
     .bind(user.org_id)
     .bind(&prev_from)
     .bind(&prev_to)
@@ -92,17 +98,16 @@ pub async fn overview(State(st): State<AppState>, user: CurrentUser) -> AppResul
     .fetch_one(&st.db)
     .await?;
 
-    let (outstanding_total, overdue_count, overdue_amount): (i64, i64, i64) = sqlx::query_as(
+    let (outstanding_total, overdue_count, overdue_amount): (i64, i64, i64) = sqlx::query_as(&format!(
         "SELECT \
          COALESCE(CAST(SUM(CASE WHEN total > paid THEN total - paid ELSE 0 END) AS BIGINT), 0), \
          COALESCE(CAST(SUM(CASE WHEN due_date < $2 AND total > paid THEN 1 ELSE 0 END) AS BIGINT), 0), \
          COALESCE(CAST(SUM(CASE WHEN due_date < $2 AND total > paid THEN total - paid ELSE 0 END) AS BIGINT), 0) \
          FROM ( \
-           SELECT i.total, i.due_date, \
-             COALESCE((SELECT CAST(SUM(p.amount) AS BIGINT) FROM payments p WHERE p.invoice_id = i.id AND p.voided_at IS NULL), 0) AS paid \
+           SELECT {eff_total} AS total, i.due_date, {paid_sum} AS paid \
            FROM invoices i WHERE i.organization_id = $1 AND i.status = 'issued' \
-         ) x",
-    )
+         ) x"
+    ))
     .bind(user.org_id)
     .bind(&today)
     .fetch_one(&st.db)
@@ -152,10 +157,10 @@ pub async fn overview(State(st): State<AppState>, user: CurrentUser) -> AppResul
     for per in periods {
         let f = per.first_day().format("%Y-%m-%d").to_string();
         let t = per.last_day().format("%Y-%m-%d").to_string();
-        let collected: i64 = sqlx::query_scalar(
+        let collected: i64 = sqlx::query_scalar(&format!(
             "SELECT COALESCE(CAST(SUM(amount) AS BIGINT), 0) FROM payments \
-             WHERE organization_id = $1 AND voided_at IS NULL AND paid_at >= $2 AND paid_at <= $3",
-        )
+             WHERE organization_id = $1 AND voided_at IS NULL AND paid_at >= $2 AND paid_at <= $3{pay_f}"
+        ))
         .bind(user.org_id)
         .bind(&f)
         .bind(&t)
@@ -193,8 +198,7 @@ pub async fn overview(State(st): State<AppState>, user: CurrentUser) -> AppResul
     let breakdown_rows: Vec<(String, i64, i64)> = sqlx::query_as(&format!(
         "SELECT state, COUNT(*), COALESCE(CAST(SUM(total) AS BIGINT), 0) FROM ( \
            SELECT status, total, due_date, paid, {status_sql} AS state FROM ( \
-             SELECT i.status, i.total, i.due_date, \
-               COALESCE((SELECT CAST(SUM(p.amount) AS BIGINT) FROM payments p WHERE p.invoice_id = i.id AND p.voided_at IS NULL), 0) AS paid \
+             SELECT i.status, {eff_total} AS total, i.due_date, {paid_sum} AS paid \
              FROM invoices i WHERE i.organization_id = $2 AND i.period = $3 AND i.status NOT IN ('cancelled', 'carried') \
            ) a \
          ) b GROUP BY state"
@@ -213,13 +217,13 @@ pub async fn overview(State(st): State<AppState>, user: CurrentUser) -> AppResul
         status_map.insert(s, json!({ "count": cnt, "amount": amt }));
     }
 
-    let recent_payments: Vec<RecentPayment> = sqlx::query_as(
+    let recent_payments: Vec<RecentPayment> = sqlx::query_as(&format!(
         "SELECT p.id, p.receipt_number, p.invoice_id, i.tenant_name, i.room_number, i.property_name, \
          p.amount, p.paid_at, p.method \
          FROM payments p JOIN invoices i ON i.id = p.invoice_id \
-         WHERE p.organization_id = $1 AND p.voided_at IS NULL \
-         ORDER BY p.paid_at DESC, p.id DESC LIMIT 6",
-    )
+         WHERE p.organization_id = $1 AND p.voided_at IS NULL{pay_p_f} \
+         ORDER BY p.paid_at DESC, p.id DESC LIMIT 6"
+    ))
     .bind(user.org_id)
     .fetch_all(&st.db)
     .await?;
@@ -227,8 +231,8 @@ pub async fn overview(State(st): State<AppState>, user: CurrentUser) -> AppResul
     let upcoming_deadlines: Vec<DeadlineRow> = sqlx::query_as(&format!(
         "SELECT id, number, tenant_name, room_number, property_name, period, due_date, total, paid, {status_sql} AS state \
          FROM ( \
-           SELECT i.id, i.number, i.tenant_name, i.room_number, i.property_name, i.period, i.due_date, i.total, i.status, \
-             COALESCE((SELECT CAST(SUM(p.amount) AS BIGINT) FROM payments p WHERE p.invoice_id = i.id AND p.voided_at IS NULL), 0) AS paid \
+           SELECT i.id, i.number, i.tenant_name, i.room_number, i.property_name, i.period, i.due_date, \
+             {eff_total} AS total, i.status, {paid_sum} AS paid \
            FROM invoices i WHERE i.organization_id = $2 AND i.status = 'issued' \
          ) x WHERE paid < total ORDER BY due_date ASC, id ASC LIMIT 6"
     ))

@@ -285,6 +285,63 @@ pub fn check_payment(total: i64, already_paid: i64, amount: i64) -> Result<(), S
     Ok(())
 }
 
+/// SQL predicate that strictly excludes sandbox test records in production.
+pub fn env_filter(alias: &str, is_production: bool) -> &'static str {
+    if is_production {
+        match alias {
+            "p" => " AND p.is_test = 0",
+            "pp" => " AND pp.is_test = 0",
+            "pay" => " AND pay.is_test = 0",
+            "adj" => " AND adj.is_test = 0",
+            "a" => " AND a.is_test = 0",
+            _ => " AND is_test = 0",
+        }
+    } else {
+        ""
+    }
+}
+
+/// SQL subquery expression for active paid sum of an invoice (scoped by environment).
+pub fn paid_sum_sql(inv_alias: &str, is_production: bool) -> String {
+    let f = if is_production { " AND pp.is_test = 0" } else { "" };
+    format!(
+        "COALESCE((SELECT CAST(SUM(pp.amount) AS BIGINT) FROM payments pp \
+         WHERE pp.invoice_id = {inv_alias}.id AND pp.voided_at IS NULL{f}), 0)"
+    )
+}
+
+/// SQL expression for effective invoice obligation including audited adjustments
+/// (carry-forward void corrections, refund reopenings, write-offs).
+pub fn effective_total_sql(inv_alias: &str, is_production: bool) -> String {
+    let f = if is_production { " AND adj.is_test = 0" } else { "" };
+    format!(
+        "({inv_alias}.total + COALESCE((SELECT CAST(SUM(adj.amount) AS BIGINT) \
+         FROM invoice_adjustments adj WHERE adj.invoice_id = {inv_alias}.id{f}), 0))"
+    )
+}
+
+/// Centralized sequential receipt number generator shared across online & manual payments.
+pub async fn next_receipt_number(
+    tx: &mut sqlx::Transaction<'_, sqlx::Any>,
+    org_id: i64,
+    period: crate::time::Period,
+) -> crate::error::AppResult<i64> {
+    let stem = format!("KWT-{}-", period.compact());
+    let existing: Vec<String> = sqlx::query_scalar(
+        "SELECT receipt_number FROM payments WHERE organization_id = $1 AND receipt_number LIKE $2",
+    )
+    .bind(org_id)
+    .bind(format!("{stem}%"))
+    .fetch_all(&mut **tx)
+    .await?;
+    let max = existing
+        .iter()
+        .filter_map(|r| r.strip_prefix(&stem)?.parse::<i64>().ok())
+        .max()
+        .unwrap_or(0);
+    Ok(max + 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

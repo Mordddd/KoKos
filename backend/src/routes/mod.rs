@@ -75,6 +75,11 @@ pub fn api() -> Router<AppState> {
         .route("/owner/payments/{id}", get(online_payments::owner_detail))
         .route("/owner/payments/{id}/sync", post(online_payments::owner_sync))
         .route("/owner/payments/{id}/refund", post(online_payments::owner_refund))
+        .route("/owner/refunds/{id}/complete", post(online_payments::complete_manual_refund))
+        .route("/owner/webhooks", get(online_payments::owner_webhooks))
+        .route("/owner/webhooks/{id}/retry", post(online_payments::owner_retry_webhook))
+        .route("/owner/reconciliation/runs", get(online_payments::reconciliation_runs))
+        .route("/owner/reconciliation/run", post(online_payments::trigger_reconciliation))
         // payments
         .route("/payments", get(payments::list))
         .route("/payments/{id}", get(payments::detail))

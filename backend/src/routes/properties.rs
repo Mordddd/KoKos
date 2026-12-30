@@ -260,12 +260,14 @@ pub struct RoomRow {
     pub open_balance: i64,
 }
 
-pub fn room_select(today_ph: &str) -> String {
+pub fn room_select(today_ph: &str, is_production: bool) -> String {
+    let eff = crate::billing::effective_total_sql("i", is_production);
+    let paid = crate::billing::paid_sum_sql("i", is_production);
     format!(
         "SELECT r.id, r.property_id, p.name AS property_name, r.number, r.floor, r.monthly_rent, r.status, \
          r.facilities, r.notes, t.id AS tenant_id, t.name AS tenant_name, t.phone AS tenant_phone, \
          a.rent_amount AS assignment_rent, a.start_date, \
-         COALESCE((SELECT CAST(SUM(i.total - COALESCE((SELECT SUM(pp.amount) FROM payments pp WHERE pp.invoice_id = i.id AND pp.voided_at IS NULL), 0)) AS BIGINT) \
+         COALESCE((SELECT CAST(SUM({eff} - {paid}) AS BIGINT) \
             FROM invoices i WHERE i.tenant_id = t.id AND i.status = 'issued' AND i.due_date < {today_ph}), 0) AS open_balance \
          FROM rooms r JOIN properties p ON p.id = r.property_id \
          LEFT JOIN room_assignments a ON a.room_id = r.id AND a.active = 1 \
@@ -284,7 +286,7 @@ pub async fn rooms(State(st): State<AppState>, user: CurrentUser, Query(p): Quer
     user.staff()?;
     let mut q = Qb::new("");
     q.args.push(crate::db::Val::S(time::today_str()));
-    q.push(&room_select("$1"));
+    q.push(&room_select("$1", st.is_production()));
     q.push(" WHERE p.organization_id = ").bind_i(user.org_id);
     q.push(" AND r.archived_at IS NULL AND p.archived_at IS NULL");
     if let Some(pid) = p.property_id {
@@ -312,17 +314,19 @@ pub async fn detail(State(st): State<AppState>, user: CurrentUser, Path(id): Pat
 
     let mut rq = Qb::new("");
     rq.args.push(crate::db::Val::S(time::today_str()));
-    rq.push(&room_select("$1"));
+    rq.push(&room_select("$1", st.is_production()));
     rq.push(" WHERE r.property_id = ").bind_i(id);
     rq.push(" AND r.archived_at IS NULL ORDER BY r.floor, LENGTH(r.number), r.number");
     let rooms = rq.query_as::<RoomRow>().fetch_all(&st.db).await?;
 
     let period = time::Period::current();
-    let billed: (i64, i64) = sqlx::query_as(
-        "SELECT COALESCE(CAST(SUM(i.total) AS BIGINT), 0), \
-         COALESCE(CAST(SUM((SELECT COALESCE(SUM(pp.amount), 0) FROM payments pp WHERE pp.invoice_id = i.id AND pp.voided_at IS NULL)) AS BIGINT), 0) \
-         FROM invoices i WHERE i.property_id = $1 AND i.period = $2 AND i.status = 'issued'",
-    )
+    let eff = crate::billing::effective_total_sql("i", st.is_production());
+    let paid = crate::billing::paid_sum_sql("i", st.is_production());
+    let billed: (i64, i64) = sqlx::query_as(&format!(
+        "SELECT COALESCE(CAST(SUM({eff}) AS BIGINT), 0), \
+         COALESCE(CAST(SUM({paid}) AS BIGINT), 0) \
+         FROM invoices i WHERE i.property_id = $1 AND i.period = $2 AND i.status = 'issued'"
+    ))
     .bind(id)
     .bind(period.to_string())
     .fetch_one(&st.db)

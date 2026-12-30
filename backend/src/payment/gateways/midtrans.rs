@@ -5,7 +5,8 @@
 //! - Status API: `GET /v2/{order_id}/status`
 //! - Expire API: `POST /v2/{order_id}/expire`
 //! - Refund API: `POST /v2/{order_id}/refund`
-//! - Webhook Signature: `SHA512(order_id + status_code + gross_amount + server_key)`
+//! - Webhook Signature: `SHA512(order_id + status_code + gross_amount + signature_secret_key)`
+//! - Automated Refund API: supported for QRIS / e-wallets / cards, NOT for bank_transfer / echannel (VA).
 
 use super::super::{
     errors::PaymentError,
@@ -28,6 +29,7 @@ pub struct MidtransGateway {
     client: reqwest::Client,
     base_url: &'static str,
     server_key: String,
+    signature_secret_key: String,
     merchant_id: Option<String>,
     qris_acquirer: String,
     is_sandbox: bool,
@@ -37,6 +39,7 @@ impl MidtransGateway {
     pub fn new(
         env: PaymentEnv,
         server_key: String,
+        signature_secret_key: String,
         merchant_id: Option<String>,
         qris_acquirer: String,
     ) -> Self {
@@ -53,6 +56,7 @@ impl MidtransGateway {
             client,
             base_url,
             server_key,
+            signature_secret_key,
             merchant_id,
             qris_acquirer,
             is_sandbox: !env.is_production(),
@@ -79,30 +83,54 @@ impl MidtransGateway {
             .to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
     }
 
-    pub fn map_status(transaction_status: &str, fraud_status: Option<&str>) -> AttemptStatus {
+    /// Strict status mapper enforcing official Midtrans transaction semantics.
+    /// Rejects unknown statuses instead of silently treating them as `pending`.
+    pub fn map_status_strict(
+        transaction_status: &str,
+        fraud_status: Option<&str>,
+        payment_type: Option<&str>,
+    ) -> Result<AttemptStatus, PaymentError> {
         match transaction_status {
-            "settlement" => AttemptStatus::Succeeded,
-            "capture" => match fraud_status {
-                Some("deny") => AttemptStatus::Failed,
-                Some("challenge") => AttemptStatus::Pending,
-                _ => AttemptStatus::Succeeded,
-            },
-            "pending" => AttemptStatus::Pending,
-            "expire" => AttemptStatus::Expired,
-            "cancel" => AttemptStatus::Cancelled,
-            "deny" | "failure" => AttemptStatus::Failed,
-            "refund" | "partial_refund" => AttemptStatus::Refunded,
-            _ => AttemptStatus::Pending,
+            "settlement" => Ok(AttemptStatus::Succeeded),
+            "capture" => {
+                // QRIS and Virtual Account settle via `settlement`; `capture` only applies
+                // to capture-capable payment types (e.g. credit_card) with fraud_status == "accept".
+                let is_card = matches!(payment_type, Some("credit_card") | None);
+                if !is_card {
+                    return Ok(AttemptStatus::Pending);
+                }
+                match fraud_status {
+                    Some("accept") => Ok(AttemptStatus::Succeeded),
+                    Some("deny") => Ok(AttemptStatus::Failed),
+                    Some("challenge") | None => Ok(AttemptStatus::Pending),
+                    Some(other) => Err(PaymentError::InvalidWebhook(format!(
+                        "fraud_status tidak dikenal: '{other}'"
+                    ))),
+                }
+            }
+            "pending" => Ok(AttemptStatus::Pending),
+            "expire" => Ok(AttemptStatus::Expired),
+            "cancel" => Ok(AttemptStatus::Cancelled),
+            "deny" | "failure" => Ok(AttemptStatus::Failed),
+            "refund" | "partial_refund" => Ok(AttemptStatus::Refunded),
+            other => Err(PaymentError::InvalidWebhook(format!(
+                "transaction_status tidak dikenal: '{other}'"
+            ))),
         }
+    }
+
+    pub fn map_status(transaction_status: &str, fraud_status: Option<&str>) -> AttemptStatus {
+        Self::map_status_strict(transaction_status, fraud_status, None)
+            .unwrap_or(AttemptStatus::Pending)
     }
 
     pub fn compute_signature(
         order_id: &str,
         status_code: &str,
         gross_amount: &str,
-        server_key: &str,
+        signature_secret_key: &str,
     ) -> String {
-        let raw = format!("{order_id}{status_code}{gross_amount}{server_key}");
+        let raw = format!("{order_id}{status_code}{gross_amount}{signature_secret_key}");
         hex::encode(Sha512::digest(raw.as_bytes()))
     }
 
@@ -238,12 +266,12 @@ impl PaymentProvider for MidtransGateway {
             .json(&body)
             .send()
             .await
-            .map_err(|e| PaymentError::Provider(format!("Koneksi Midtrans gagal: {e}")))?;
+            .map_err(|e| PaymentError::TimeoutOrNetwork(format!("Koneksi Midtrans gagal: {e}")))?;
 
         let data: Value = resp
             .json()
             .await
-            .map_err(|e| PaymentError::Provider(format!("Respons Midtrans tidak valid: {e}")))?;
+            .map_err(|e| PaymentError::TimeoutOrNetwork(format!("Respons Midtrans terputus/tidak valid: {e}")))?;
 
         let code = data["status_code"].as_str().unwrap_or("");
         if code != "201" && code != "200" {
@@ -353,12 +381,12 @@ impl PaymentProvider for MidtransGateway {
             .json(&body)
             .send()
             .await
-            .map_err(|e| PaymentError::Provider(format!("Koneksi Midtrans gagal: {e}")))?;
+            .map_err(|e| PaymentError::TimeoutOrNetwork(format!("Koneksi Midtrans gagal: {e}")))?;
 
         let data: Value = resp
             .json()
             .await
-            .map_err(|e| PaymentError::Provider(format!("Respons Midtrans tidak valid: {e}")))?;
+            .map_err(|e| PaymentError::TimeoutOrNetwork(format!("Respons Midtrans terputus/tidak valid: {e}")))?;
 
         let code = data["status_code"].as_str().unwrap_or("");
         if code != "201" && code != "200" {
@@ -430,6 +458,7 @@ impl PaymentProvider for MidtransGateway {
         }
         let tx_status = data["transaction_status"].as_str().unwrap_or("pending");
         let fraud = data["fraud_status"].as_str();
+        let ptype = data["payment_type"].as_str();
         let amount = data["gross_amount"]
             .as_str()
             .and_then(|s| parse_rupiah_decimal(s).ok());
@@ -440,10 +469,15 @@ impl PaymentProvider for MidtransGateway {
         Ok(ProviderPaymentStatus {
             provider_reference: reference.to_string(),
             provider_transaction_id: data["transaction_id"].as_str().map(String::from),
-            status: Self::map_status(tx_status, fraud),
+            status: Self::map_status_strict(tx_status, fraud, ptype)?,
             amount,
             paid_at,
         })
+    }
+
+    fn supports_automated_refund(&self, payment_method: &str) -> bool {
+        // Per official Midtrans docs: QRIS supports automated Refund API; Virtual Account / bank_transfer does NOT.
+        payment_method == "qris"
     }
 
     async fn expire_payment(&self, reference: &str) -> Result<(), PaymentError> {
@@ -475,11 +509,11 @@ impl PaymentProvider for MidtransGateway {
             .json(&body)
             .send()
             .await
-            .map_err(|e| PaymentError::Provider(format!("Gagal mengirim refund ke Midtrans: {e}")))?;
+            .map_err(|e| PaymentError::TimeoutOrNetwork(format!("Gagal mengirim refund ke Midtrans: {e}")))?;
         let data: Value = resp
             .json()
             .await
-            .map_err(|e| PaymentError::Provider(format!("Respons refund tidak valid: {e}")))?;
+            .map_err(|e| PaymentError::TimeoutOrNetwork(format!("Respons refund tidak valid: {e}")))?;
         let code = data["status_code"].as_str().unwrap_or("");
         if code != "200" && code != "201" {
             let msg = data["status_message"].as_str().unwrap_or("Refund ditolak provider");
@@ -504,39 +538,69 @@ impl PaymentProvider for MidtransGateway {
 
         let order_id = data["order_id"]
             .as_str()
+            .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| PaymentError::InvalidWebhook("order_id tidak ditemukan".into()))?;
         let status_code = data["status_code"]
             .as_str()
-            .ok_or_else(|| PaymentError::InvalidWebhook("status_code tidak ditemukan".into()))?;
+            .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))
+            .ok_or_else(|| PaymentError::InvalidWebhook("status_code tidak valid".into()))?;
         let gross_amount = data["gross_amount"]
             .as_str()
+            .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| PaymentError::InvalidWebhook("gross_amount tidak ditemukan".into()))?;
         let incoming_sig = data["signature_key"]
             .as_str()
+            .filter(|s| !s.trim().is_empty())
             .ok_or(PaymentError::InvalidSignature)?;
 
-        let expected = Self::compute_signature(order_id, status_code, gross_amount, &self.server_key);
+        // Always verify with dedicated Signature Secret Key (never Server Key).
+        let expected = Self::compute_signature(
+            order_id,
+            status_code,
+            gross_amount,
+            &self.signature_secret_key,
+        );
         if !constant_time_eq(
             expected.as_bytes(),
-            incoming_sig.to_ascii_lowercase().as_bytes(),
+            incoming_sig.trim().to_ascii_lowercase().as_bytes(),
         ) {
             return Err(PaymentError::InvalidSignature);
         }
 
+        // Strict merchant identity validation when configured.
         if let Some(ref expected_merchant) = self.merchant_id {
-            if let Some(got_merchant) = data["merchant_id"].as_str() {
-                if !constant_time_eq(expected_merchant.as_bytes(), got_merchant.as_bytes()) {
-                    return Err(PaymentError::InvalidWebhook("merchant_id tidak sesuai".into()));
-                }
+            let got_merchant = data["merchant_id"]
+                .as_str()
+                .ok_or_else(|| PaymentError::InvalidWebhook("merchant_id wajib ada".into()))?;
+            if !constant_time_eq(expected_merchant.as_bytes(), got_merchant.as_bytes()) {
+                return Err(PaymentError::InvalidWebhook("merchant_id tidak sesuai".into()));
             }
         }
 
-        let currency = data["currency"].as_str().unwrap_or("IDR").to_uppercase();
+        let currency = match data["currency"].as_str() {
+            Some(c) => c.trim().to_uppercase(),
+            None => "IDR".into(),
+        };
+        if currency != "IDR" {
+            return Err(PaymentError::InvalidWebhook(format!(
+                "Mata uang '{currency}' tidak didukung (hanya IDR)"
+            )));
+        }
+
         let amount = parse_rupiah_decimal(gross_amount)?;
-        let tx_status = data["transaction_status"].as_str().unwrap_or("pending");
+        let tx_status = data["transaction_status"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                PaymentError::InvalidWebhook("transaction_status tidak ditemukan".into())
+            })?;
         let fraud = data["fraud_status"].as_str();
-        let tx_id = data["transaction_id"].as_str().unwrap_or(order_id);
-        let mapped = Self::map_status(tx_status, fraud);
+        let payment_type = data["payment_type"].as_str();
+        let mapped = Self::map_status_strict(tx_status, fraud, payment_type)?;
+        let tx_id = data["transaction_id"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(order_id);
         let paid_at = data["settlement_time"]
             .as_str()
             .map(|s| Self::parse_midtrans_expiry(s, 0));

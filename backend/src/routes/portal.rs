@@ -66,21 +66,24 @@ pub async fn home(State(st): State<AppState>, user: CurrentUser) -> AppResult<Js
     .fetch_one(&st.db)
     .await?;
 
+    let is_prod = st.is_production();
     let invoices: Vec<InvoiceBrief> = sqlx::query_as(&invoice_brief_sql(
         "i.tenant_id = $2 AND i.status IN ('issued', 'carried')",
+        is_prod,
     ))
     .bind(time::today_str())
     .bind(tid)
     .fetch_all(&st.db)
     .await?;
 
-    let payments: Vec<PaymentBrief> = sqlx::query_as(
+    let pay_f = crate::billing::env_filter("p", is_prod);
+    let payments: Vec<PaymentBrief> = sqlx::query_as(&format!(
         "SELECT p.id, p.receipt_number, p.invoice_id, i.number AS invoice_number, i.period, \
          p.amount, p.paid_at, p.method, p.voided_at \
          FROM payments p JOIN invoices i ON i.id = p.invoice_id \
-         WHERE i.tenant_id = $1 AND p.voided_at IS NULL \
-         ORDER BY p.paid_at DESC, p.id DESC",
-    )
+         WHERE i.tenant_id = $1 AND p.voided_at IS NULL{pay_f} \
+         ORDER BY p.paid_at DESC, p.id DESC"
+    ))
     .bind(tid)
     .fetch_all(&st.db)
     .await?;

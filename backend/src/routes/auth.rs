@@ -1,19 +1,21 @@
 use super::ok;
 use crate::{
     app::AppState,
+    audit,
     auth::{self, CurrentUser},
+    db,
     error::{AppError, AppResult, Check},
     time,
 };
 use axum::{
-    extract::State,
-    http::{header::SET_COOKIE, HeaderMap},
+    extract::{ConnectInfo, State},
+    http::{header::SET_COOKIE, Extensions, HeaderMap},
     response::{AppendHeaders, IntoResponse},
     Json,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::time::{Duration, Instant};
+use std::net::SocketAddr;
 
 #[derive(Deserialize)]
 pub struct LoginBody {
@@ -28,33 +30,47 @@ struct UserRow {
     active: i64,
 }
 
-const MAX_ATTEMPTS: u32 = 8;
-const LOCK_WINDOW: Duration = Duration::from_secs(10 * 60);
+fn client_ip(headers: &HeaderMap, exts: &Extensions, trust_proxy: bool) -> String {
+    if trust_proxy {
+        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+            if let Some(first) = xff.split(',').next().map(str::trim).filter(|s| !s.is_empty()) {
+                return first.to_string();
+            }
+        }
+    }
+    exts.get::<ConnectInfo<SocketAddr>>()
+        .map(|ci| ci.0.ip().to_string())
+        .unwrap_or_else(|| "unknown".into())
+}
 
-pub async fn login(State(st): State<AppState>, Json(b): Json<LoginBody>) -> AppResult<impl IntoResponse> {
+pub async fn login(
+    State(st): State<AppState>,
+    exts: Extensions,
+    headers: HeaderMap,
+    Json(b): Json<LoginBody>,
+) -> AppResult<impl IntoResponse> {
     let email = b.email.trim().to_lowercase();
     let mut c = Check::new();
     c.require("email", &email, "Email wajib diisi");
     c.require("password", &b.password, "Kata sandi wajib diisi");
     c.finish()?;
 
-    {
-        let mut map = st.login_attempts.lock().expect("lock");
-        if let Some((n, since)) = map.get(&email).copied() {
-            if since.elapsed() > LOCK_WINDOW {
-                map.remove(&email);
-            } else if n >= MAX_ATTEMPTS {
-                return Err(AppError::TooManyRequests);
-            }
-        }
+    let ip = client_ip(&headers, &exts, st.cfg.trust_proxy);
+    if st.login_ip_limiter.is_limited(&ip) || st.login_email_limiter.is_limited(&email) {
+        tracing::warn!(ip = %ip, "login rate limit triggered");
+        return Err(AppError::TooManyRequests);
     }
 
-    let row: Option<UserRow> = sqlx::query_as("SELECT id, password_hash, active FROM users WHERE email = $1")
-        .bind(&email)
-        .fetch_optional(&st.db)
-        .await?;
+    let row: Option<UserRow> =
+        sqlx::query_as("SELECT id, password_hash, active FROM users WHERE email = $1")
+            .bind(&email)
+            .fetch_optional(&st.db)
+            .await?;
 
-    let hash = row.as_ref().map(|r| r.password_hash.clone()).unwrap_or_else(auth::dummy_hash);
+    let hash = row
+        .as_ref()
+        .map(|r| r.password_hash.clone())
+        .unwrap_or_else(auth::dummy_hash);
     let pw = b.password.clone();
     let valid = tokio::task::spawn_blocking(move || auth::verify_password(&pw, &hash))
         .await
@@ -63,13 +79,12 @@ pub async fn login(State(st): State<AppState>, Json(b): Json<LoginBody>) -> AppR
     let user = match row {
         Some(r) if valid && r.active == 1 => r,
         _ => {
-            let mut map = st.login_attempts.lock().expect("lock");
-            let e = map.entry(email).or_insert((0, Instant::now()));
-            e.0 += 1;
+            st.login_email_limiter.record_failure(&email);
+            st.login_ip_limiter.record_failure(&ip);
             return Err(AppError::bad("Email atau kata sandi salah"));
         }
     };
-    st.login_attempts.lock().expect("lock").remove(&email);
+    st.login_email_limiter.reset(&email);
 
     let token = auth::create_session(&st.db, user.id, st.cfg.session_days).await?;
     sqlx::query("UPDATE users SET last_login_at = $1 WHERE id = $2")
@@ -78,7 +93,10 @@ pub async fn login(State(st): State<AppState>, Json(b): Json<LoginBody>) -> AppR
         .execute(&st.db)
         .await?;
     // Opportunistic cleanup of expired sessions.
-    sqlx::query("DELETE FROM sessions WHERE expires_at < $1").bind(time::now_str()).execute(&st.db).await?;
+    sqlx::query("DELETE FROM sessions WHERE expires_at < $1")
+        .bind(time::now_str())
+        .execute(&st.db)
+        .await?;
 
     let me = load_me(&st, user.id).await?;
     let cookie = auth::session_cookie(&token, st.cfg.session_days, st.cfg.cookie_secure);
@@ -96,9 +114,15 @@ pub async fn logout(State(st): State<AppState>, headers: HeaderMap) -> AppResult
             })
         });
     if let Some(t) = token {
-        sqlx::query("DELETE FROM sessions WHERE token_hash = $1").bind(auth::hash_token(&t)).execute(&st.db).await?;
+        sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
+            .bind(auth::hash_token(&t))
+            .execute(&st.db)
+            .await?;
     }
-    Ok((AppendHeaders([(SET_COOKIE, auth::clear_cookie(st.cfg.cookie_secure))]), ok()))
+    Ok((
+        AppendHeaders([(SET_COOKIE, auth::clear_cookie(st.cfg.cookie_secure))]),
+        ok(),
+    ))
 }
 
 #[derive(sqlx::FromRow, serde::Serialize)]
@@ -133,13 +157,20 @@ pub struct PasswordBody {
     pub new: String,
 }
 
+/// Changes password and revokes all OTHER active sessions for this user inside one
+/// transaction, recording a security audit event.
 pub async fn change_password(
     State(st): State<AppState>,
     user: CurrentUser,
+    headers: HeaderMap,
     Json(b): Json<PasswordBody>,
 ) -> AppResult<impl IntoResponse> {
     let mut c = Check::new();
-    c.when(b.new.chars().count() < 8, "new", "Kata sandi baru minimal 8 karakter");
+    c.when(
+        b.new.chars().count() < 8,
+        "new",
+        "Kata sandi baru minimal 8 karakter",
+    );
     c.finish()?;
     let hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
         .bind(user.id)
@@ -152,7 +183,40 @@ pub async fn change_password(
     if !ok_pw {
         return Err(AppError::field("current", "Kata sandi saat ini salah"));
     }
+
+    let current_token_hash = headers
+        .get(axum::http::header::COOKIE)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| {
+            h.split(';').find_map(|c| {
+                let (k, v) = c.trim().split_once('=')?;
+                (k == auth::COOKIE && !v.is_empty()).then(|| auth::hash_token(v))
+            })
+        })
+        .unwrap_or_default();
+
     let new_hash = auth::hash_password(&b.new)?;
-    sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2").bind(new_hash).bind(user.id).execute(&st.db).await?;
+    let mut tx = db::begin_write_tx(&st.db, st.cfg.is_sqlite()).await?;
+    sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2")
+        .bind(new_hash)
+        .bind(user.id)
+        .execute(&mut *tx)
+        .await?;
+    let revoked = sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2")
+        .bind(user.id)
+        .bind(&current_token_hash)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    audit::log(
+        &mut *tx,
+        &user,
+        "auth.password_change",
+        "user",
+        user.id,
+        format!("Mengubah kata sandi dan mencabut {revoked} sesi aktif lain"),
+    )
+    .await?;
+    tx.commit().await?;
     Ok(ok())
 }

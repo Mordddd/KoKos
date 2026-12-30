@@ -1,8 +1,70 @@
 use crate::config::Config;
 use sqlx::any::{AnyPoolOptions, AnyRow};
-use sqlx::{AnyPool, Executor};
+use sqlx::{Any, AnyPool, Executor, Transaction};
+use std::time::Duration;
 
 pub type Db = AnyPool;
+
+/// Returns true if the error indicates SQLite write contention / busy lock.
+pub fn is_sqlite_busy(e: &sqlx::Error) -> bool {
+    let msg = e.to_string().to_lowercase();
+    msg.contains("database is locked")
+        || msg.contains("database is busy")
+        || msg.contains("sqlite_busy")
+}
+
+/// Returns true for transient database/connection errors that should be retried later.
+pub fn is_transient_db_error(e: &sqlx::Error) -> bool {
+    if is_sqlite_busy(e) {
+        return true;
+    }
+    matches!(
+        e,
+        sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed | sqlx::Error::Io(_)
+    )
+}
+
+/// Opens a write-coordinated database transaction.
+/// - On SQLite, starts with `BEGIN IMMEDIATE` and retries briefly on `SQLITE_BUSY`
+///   so concurrent writers serialize at the database level instead of failing midway.
+/// - On PostgreSQL, opens a standard transaction; pair with [`lock_invoice`] (`FOR UPDATE`).
+pub async fn begin_write_tx(pool: &Db, is_sqlite: bool) -> Result<Transaction<'_, Any>, sqlx::Error> {
+    if !is_sqlite {
+        return pool.begin().await;
+    }
+    let mut attempt = 0u32;
+    loop {
+        match pool.begin_with("BEGIN IMMEDIATE").await {
+            Ok(tx) => return Ok(tx),
+            Err(e) if is_sqlite_busy(&e) && attempt < 6 => {
+                attempt += 1;
+                let backoff_ms = 25u64 * (1u64 << attempt.min(5));
+                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Acquires an exclusive row lock on `invoices.id` inside an active write transaction.
+/// - PostgreSQL: `SELECT id FROM invoices WHERE id = $1 FOR UPDATE`
+/// - SQLite: already write-serialized by `BEGIN IMMEDIATE`; verifies row existence.
+pub async fn lock_invoice(
+    tx: &mut Transaction<'_, Any>,
+    is_sqlite: bool,
+    invoice_id: i64,
+) -> Result<bool, sqlx::Error> {
+    let sql = if is_sqlite {
+        "SELECT id FROM invoices WHERE id = $1"
+    } else {
+        "SELECT id FROM invoices WHERE id = $1 FOR UPDATE"
+    };
+    let found: Option<i64> = sqlx::query_scalar(sql)
+        .bind(invoice_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+    Ok(found.is_some())
+}
 
 pub async fn connect(cfg: &Config) -> anyhow_lite::Result<Db> {
     sqlx::any::install_default_drivers();

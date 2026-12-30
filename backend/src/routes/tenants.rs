@@ -33,20 +33,27 @@ pub struct TenantRow {
     pub overdue: i64,
 }
 
-const TENANT_SELECT: &str = "SELECT * FROM (SELECT t.id, t.name, t.phone, t.email, t.occupation, t.archived_at, \
-    r.id AS room_id, r.number AS room_number, p.id AS property_id, p.name AS property_name, a.start_date, a.rent_amount, \
-    COALESCE((SELECT CAST(SUM(i.total - COALESCE((SELECT SUM(pp.amount) FROM payments pp WHERE pp.invoice_id = i.id AND pp.voided_at IS NULL), 0)) AS BIGINT) \
-        FROM invoices i WHERE i.tenant_id = t.id AND i.status = 'issued'), 0) AS outstanding, \
-    (SELECT COUNT(*) FROM invoices i WHERE i.tenant_id = t.id AND i.status = 'issued' AND i.due_date < $1 \
-        AND i.total > COALESCE((SELECT SUM(pp.amount) FROM payments pp WHERE pp.invoice_id = i.id AND pp.voided_at IS NULL), 0)) AS overdue, \
-    t.organization_id \
-    FROM tenants t \
-    LEFT JOIN room_assignments a ON a.tenant_id = t.id AND a.active = 1 \
-    LEFT JOIN rooms r ON r.id = a.room_id \
-    LEFT JOIN properties p ON p.id = r.property_id) x";
+fn tenant_select(is_production: bool) -> String {
+    let eff = billing::effective_total_sql("i", is_production);
+    let paid = billing::paid_sum_sql("i", is_production);
+    format!(
+        "SELECT * FROM (SELECT t.id, t.name, t.phone, t.email, t.occupation, t.archived_at, \
+        r.id AS room_id, r.number AS room_number, p.id AS property_id, p.name AS property_name, a.start_date, a.rent_amount, \
+        COALESCE((SELECT CAST(SUM({eff} - {paid}) AS BIGINT) \
+            FROM invoices i WHERE i.tenant_id = t.id AND i.status = 'issued'), 0) AS outstanding, \
+        (SELECT COUNT(*) FROM invoices i WHERE i.tenant_id = t.id AND i.status = 'issued' AND i.due_date < $1 \
+            AND {eff} > {paid}) AS overdue, \
+        t.organization_id \
+        FROM tenants t \
+        LEFT JOIN room_assignments a ON a.tenant_id = t.id AND a.active = 1 \
+        LEFT JOIN rooms r ON r.id = a.room_id \
+        LEFT JOIN properties p ON p.id = r.property_id) x"
+    )
+}
 
 pub async fn list(State(st): State<AppState>, user: CurrentUser, Query(p): Query<ListParams>) -> AppResult<Json<Page<TenantRow>>> {
     user.staff()?;
+    let sel = tenant_select(st.is_production());
     let mut q = Qb::new("");
     q.args.push(Val::S(time::today_str()));
     q.push(" WHERE x.organization_id = ").bind_i(user.org_id);
@@ -69,7 +76,7 @@ pub async fn list(State(st): State<AppState>, user: CurrentUser, Query(p): Query
     }
     let where_sql = q.sql.clone();
 
-    let mut count = Qb { sql: format!("SELECT COUNT(*) FROM ({TENANT_SELECT}{where_sql}) c"), args: q.args.clone() };
+    let mut count = Qb { sql: format!("SELECT COUNT(*) FROM ({sel}{where_sql}) c"), args: q.args.clone() };
     let total: i64 = count.query_scalar().fetch_one(&st.db).await?;
     let _ = &mut count;
 
@@ -84,7 +91,7 @@ pub async fn list(State(st): State<AppState>, user: CurrentUser, Query(p): Query
         "x.name",
     );
     let order = if p.sort.is_none() { "x.name ASC".to_string() } else { order };
-    let mut list = Qb { sql: format!("{TENANT_SELECT}{where_sql} ORDER BY {order}, x.id LIMIT "), args: q.args };
+    let mut list = Qb { sql: format!("{sel}{where_sql} ORDER BY {order}, x.id LIMIT "), args: q.args };
     list.bind_i(p.per_page());
     list.push(" OFFSET ").bind_i(p.offset());
     let items = list.query_as::<TenantRow>().fetch_all(&st.db).await?;
@@ -144,10 +151,12 @@ pub struct PaymentBrief {
     pub voided_at: Option<String>,
 }
 
-pub fn invoice_brief_sql(where_sql: &str) -> String {
+pub fn invoice_brief_sql(where_sql: &str, is_production: bool) -> String {
+    let eff = billing::effective_total_sql("i", is_production);
+    let paid = billing::paid_sum_sql("i", is_production);
     format!(
         "SELECT id, number, period, due_date, total, paid, status, {} AS state FROM (\
-         SELECT i.*, COALESCE((SELECT CAST(SUM(pp.amount) AS BIGINT) FROM payments pp WHERE pp.invoice_id = i.id AND pp.voided_at IS NULL), 0) AS paid \
+         SELECT i.id, i.number, i.period, i.due_date, {eff} AS total, {paid} AS paid, i.status \
          FROM invoices i WHERE {where_sql}) x ORDER BY period DESC, id DESC",
         billing::status_sql("$1")
     )
@@ -174,16 +183,18 @@ pub async fn detail(State(st): State<AppState>, user: CurrentUser, Path(id): Pat
     .fetch_all(&st.db)
     .await?;
 
-    let invoices: Vec<InvoiceBrief> = sqlx::query_as(&invoice_brief_sql("i.tenant_id = $2"))
+    let is_prod = st.is_production();
+    let invoices: Vec<InvoiceBrief> = sqlx::query_as(&invoice_brief_sql("i.tenant_id = $2", is_prod))
         .bind(time::today_str())
         .bind(id)
         .fetch_all(&st.db)
         .await?;
 
-    let payments: Vec<PaymentBrief> = sqlx::query_as(
+    let pay_f = billing::env_filter("p", is_prod);
+    let payments: Vec<PaymentBrief> = sqlx::query_as(&format!(
         "SELECT p.id, p.receipt_number, p.invoice_id, i.number AS invoice_number, i.period, p.amount, p.paid_at, p.method, p.voided_at \
-         FROM payments p JOIN invoices i ON i.id = p.invoice_id WHERE i.tenant_id = $1 ORDER BY p.paid_at DESC, p.id DESC",
-    )
+         FROM payments p JOIN invoices i ON i.id = p.invoice_id WHERE i.tenant_id = $1{pay_f} ORDER BY p.paid_at DESC, p.id DESC"
+    ))
     .bind(id)
     .fetch_all(&st.db)
     .await?;
@@ -457,10 +468,12 @@ pub async fn archive(State(st): State<AppState>, user: CurrentUser, Path(id): Pa
     if active > 0 {
         return Err(AppError::conflict("Penyewa masih menempati kamar. Catat tanggal keluar terlebih dahulu"));
     }
-    let owed: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(CAST(SUM(i.total - COALESCE((SELECT SUM(pp.amount) FROM payments pp WHERE pp.invoice_id = i.id AND pp.voided_at IS NULL), 0)) AS BIGINT), 0) \
-         FROM invoices i WHERE i.tenant_id = $1 AND i.status = 'issued'",
-    )
+    let eff = billing::effective_total_sql("i", st.is_production());
+    let paid = billing::paid_sum_sql("i", st.is_production());
+    let owed: i64 = sqlx::query_scalar(&format!(
+        "SELECT COALESCE(CAST(SUM({eff} - {paid}) AS BIGINT), 0) \
+         FROM invoices i WHERE i.tenant_id = $1 AND i.status = 'issued'"
+    ))
     .bind(id)
     .fetch_one(&mut *tx)
     .await?;
@@ -503,12 +516,16 @@ pub async fn create_account(
     let existing: Option<i64> = sqlx::query_scalar("SELECT id FROM users WHERE tenant_id = $1").bind(id).fetch_optional(&mut *tx).await?;
     let res = match existing {
         Some(uid) => {
-            sqlx::query("UPDATE users SET email = $1, password_hash = $2, active = 1 WHERE id = $3")
+            let r = sqlx::query("UPDATE users SET email = $1, password_hash = $2, active = 1 WHERE id = $3")
                 .bind(&email)
                 .bind(&hash)
                 .bind(uid)
                 .execute(&mut *tx)
-                .await
+                .await;
+            if r.is_ok() {
+                sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(uid).execute(&mut *tx).await?;
+            }
+            r
         }
         None => {
             sqlx::query(

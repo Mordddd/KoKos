@@ -215,6 +215,11 @@ impl PaymentProvider for SandboxSimGateway {
         Ok(())
     }
 
+    fn supports_automated_refund(&self, payment_method: &str) -> bool {
+        // Mirror Midtrans policy so manual VA refund workflows can be tested in sandbox too.
+        payment_method == "qris"
+    }
+
     async fn refund_payment(&self, req: RefundRequest) -> Result<RefundResponse, PaymentError> {
         Ok(RefundResponse {
             provider_refund_ref: Some(format!("sim-ref-{}", req.refund_key)),

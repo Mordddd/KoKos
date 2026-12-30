@@ -25,6 +25,8 @@ async fn setup_app() -> (Router, PathBuf) {
         upload_dir: tmp.clone(),
         static_dir: None,
         cookie_secure: false,
+        allow_insecure_cookies: false,
+        trust_proxy: false,
         session_days: 7,
         seed_demo: true,
         max_upload_bytes: 5 * 1024 * 1024,

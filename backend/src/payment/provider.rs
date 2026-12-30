@@ -40,6 +40,12 @@ pub trait PaymentProvider: Send + Sync {
 
     async fn expire_payment(&self, reference: &str) -> Result<(), PaymentError>;
 
+    /// Returns true if the provider supports automated API refunds for this method.
+    /// For example, Midtrans supports automated refunds for QRIS but NOT Virtual Account / bank transfer.
+    fn supports_automated_refund(&self, payment_method: &str) -> bool {
+        payment_method == "qris"
+    }
+
     async fn refund_payment(
         &self,
         request: RefundRequest,

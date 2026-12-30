@@ -43,13 +43,17 @@ pub struct InvoiceRow {
     pub organization_id: i64,
 }
 
-/// Base view over invoices with the paid amount and derived state. `$1` is today.
-pub fn invoice_view() -> String {
+/// Base view over invoices with effective obligation (including audited adjustments),
+/// environment-scoped paid amount, and derived state. `$1` is today.
+pub fn invoice_view(is_production: bool) -> String {
+    let eff_total = billing::effective_total_sql("i", is_production);
+    let paid_sum = billing::paid_sum_sql("i", is_production);
     format!(
         "SELECT * FROM (SELECT y.*, {} AS state FROM (SELECT i.id, i.number, i.tenant_id, i.tenant_name, i.property_id, i.property_name, \
-         i.room_id, i.room_number, i.period, i.issue_date, i.due_date, i.subtotal, i.discount, i.previous_balance, i.total, i.status, \
+         i.room_id, i.room_number, i.period, i.issue_date, i.due_date, i.subtotal, i.discount, i.previous_balance, \
+         {eff_total} AS total, i.status, \
          i.notes, i.cancel_reason, i.carried_to_id, i.created_at, i.organization_id, \
-         COALESCE((SELECT CAST(SUM(p.amount) AS BIGINT) FROM payments p WHERE p.invoice_id = i.id AND p.voided_at IS NULL), 0) AS paid \
+         {paid_sum} AS paid \
          FROM invoices i) y) v",
         billing::status_sql("$1")
     )
@@ -75,7 +79,7 @@ pub async fn list(State(st): State<AppState>, user: CurrentUser, Query(p): Query
         base.push(" OR LOWER(v.room_number) LIKE ").bind_s(l);
         base.push(")");
     }
-    let view = invoice_view();
+    let view = invoice_view(st.is_production());
 
     // Counts per state for the filter tabs, ignoring the state filter itself.
     let counts_q = Qb {
@@ -165,7 +169,7 @@ pub struct ProofRow {
 pub async fn load_invoice(st: &AppState, user: &CurrentUser, id: i64) -> AppResult<InvoiceRow> {
     let mut q = Qb::new("");
     q.args.push(Val::S(time::today_str()));
-    q.sql = format!("SELECT v.* FROM ({}) v WHERE v.id = ", invoice_view());
+    q.sql = format!("SELECT v.* FROM ({}) v WHERE v.id = ", invoice_view(st.is_production()));
     q.bind_i(id);
     q.push(" AND v.organization_id = ").bind_i(user.org_id);
     let inv = q.query_as::<InvoiceRow>().fetch_optional(&st.db).await?.ok_or(AppError::NotFound)?;
@@ -188,11 +192,12 @@ pub async fn detail(State(st): State<AppState>, user: CurrentUser, Path(id): Pat
     .bind(id)
     .fetch_all(&st.db)
     .await?;
-    let payments: Vec<PaymentRow> = sqlx::query_as(
+    let pay_p_f = billing::env_filter("p", st.is_production());
+    let payments: Vec<PaymentRow> = sqlx::query_as(&format!(
         "SELECT p.id, p.receipt_number, p.amount, p.paid_at, p.method, p.reference, p.notes, p.voided_at, p.void_reason, \
          u.name AS recorded_by_name, p.created_at FROM payments p LEFT JOIN users u ON u.id = p.recorded_by \
-         WHERE p.invoice_id = $1 ORDER BY p.paid_at, p.id",
-    )
+         WHERE p.invoice_id = $1{pay_p_f} ORDER BY p.paid_at, p.id"
+    ))
     .bind(id)
     .fetch_all(&st.db)
     .await?;
@@ -218,6 +223,15 @@ pub async fn detail(State(st): State<AppState>, user: CurrentUser, Path(id): Pat
         Some(cid) => sqlx::query_as("SELECT id, number FROM invoices WHERE id = $1").bind(cid).fetch_optional(&st.db).await?,
         None => None,
     };
+
+    let adj_filter = billing::env_filter("", st.is_production());
+    let adjustments: Vec<(i64, String, i64, String, String)> = sqlx::query_as(&format!(
+        "SELECT id, kind, amount, reason, created_at FROM invoice_adjustments \
+         WHERE invoice_id = $1{adj_filter} ORDER BY id DESC"
+    ))
+    .bind(id)
+    .fetch_all(&st.db)
+    .await?;
 
     let mut extra = json!({});
     if user.is_staff() {
@@ -249,6 +263,7 @@ pub async fn detail(State(st): State<AppState>, user: CurrentUser, Path(id): Pat
         "organization": { "name": org.0, "phone": org.1, "address": org.2, "payment_info": org.3 },
         "carried_from": carried_from.into_iter().map(|(id, number, period)| json!({"id": id, "number": number, "period": period})).collect::<Vec<_>>(),
         "carried_to": carried_to.map(|(id, number)| json!({"id": id, "number": number})),
+        "adjustments": adjustments.into_iter().map(|(id, kind, amount, reason, at)| json!({"id": id, "kind": kind, "amount": amount, "reason": reason, "created_at": at})).collect::<Vec<_>>(),
         "reminders": extra.get("reminders").cloned().unwrap_or(json!([])),
         "activity": extra.get("activity").cloned().unwrap_or(json!([])),
     })))
@@ -307,6 +322,7 @@ async fn plan(
     user: &CurrentUser,
     b: &GenerateBody,
     period: Period,
+    is_production: bool,
 ) -> AppResult<Vec<PlanLine>> {
     let mut q = Qb::new(
         "SELECT t.id AS tenant_id, t.name AS tenant_name, r.id AS room_id, r.number AS room_number, p.id AS property_id, \
@@ -390,10 +406,12 @@ async fn plan(
 
         let mut previous_balance = 0;
         if b.carry_balance {
-            let open: Vec<(i64, i64)> = sqlx::query_as(
-                "SELECT i.id, i.total - COALESCE((SELECT CAST(SUM(pp.amount) AS BIGINT) FROM payments pp WHERE pp.invoice_id = i.id AND pp.voided_at IS NULL), 0) \
-                 FROM invoices i WHERE i.tenant_id = $1 AND i.status = 'issued' AND i.period < $2",
-            )
+            let eff_total = billing::effective_total_sql("i", is_production);
+            let paid_sum = billing::paid_sum_sql("i", is_production);
+            let open: Vec<(i64, i64)> = sqlx::query_as(&format!(
+                "SELECT i.id, {eff_total} - {paid_sum} \
+                 FROM invoices i WHERE i.tenant_id = $1 AND i.status = 'issued' AND i.period < $2"
+            ))
             .bind(c.tenant_id)
             .bind(&period_s)
             .fetch_all(&mut **tx)
@@ -441,7 +459,7 @@ pub async fn preview(State(st): State<AppState>, user: CurrentUser, Json(b): Jso
     user.staff()?;
     let period = parse_generate(&b)?;
     let mut tx = st.db.begin().await?;
-    let lines = plan(&mut tx, &user, &b, period).await?;
+    let lines = plan(&mut tx, &user, &b, period, st.is_production()).await?;
     tx.rollback().await?;
     let ready: Vec<&PlanLine> = lines.iter().filter(|l| l.ok).collect();
     let total: i64 = ready.iter().filter_map(|l| l.result.as_ref()).map(|r| r.total).sum();
@@ -468,12 +486,12 @@ async fn next_number(tx: &mut Transaction<'_, Any>, org_id: i64, prefix: &str, p
 pub async fn generate(State(st): State<AppState>, user: CurrentUser, Json(b): Json<GenerateBody>) -> AppResult<Json<Value>> {
     user.staff()?;
     let period = parse_generate(&b)?;
-    let mut tx = st.db.begin().await?;
+    let mut tx = crate::db::begin_write_tx(&st.db, st.cfg.is_sqlite()).await?;
     let prefix: String = sqlx::query_scalar("SELECT invoice_prefix FROM organizations WHERE id = $1")
         .bind(user.org_id)
         .fetch_one(&mut *tx)
         .await?;
-    let lines = plan(&mut tx, &user, &b, period).await?;
+    let lines = plan(&mut tx, &user, &b, period, st.is_production()).await?;
     let mut seq = next_number(&mut tx, user.org_id, &prefix, period).await?;
     let now = time::now_str();
     let today = time::today_str();
@@ -743,7 +761,8 @@ pub async fn cancel(
     if inv.paid > 0 {
         return Err(AppError::conflict("Tagihan sudah punya pembayaran. Batalkan pembayarannya terlebih dahulu"));
     }
-    let mut tx = st.db.begin().await?;
+    let mut tx = crate::db::begin_write_tx(&st.db, st.cfg.is_sqlite()).await?;
+    crate::db::lock_invoice(&mut tx, st.cfg.is_sqlite(), id).await?;
     sqlx::query("UPDATE invoices SET status = 'cancelled', cancel_reason = $1, updated_at = $2 WHERE id = $3")
         .bind(b.reason.trim())
         .bind(time::now_str())

@@ -92,17 +92,19 @@ pub async fn list(State(st): State<AppState>, user: CurrentUser) -> AppResult<Js
         .format("%Y-%m-%d")
         .to_string();
 
-    let rows: Vec<CandidateInvoice> = sqlx::query_as(
+    let eff = crate::billing::effective_total_sql("i", st.is_production());
+    let paid = crate::billing::paid_sum_sql("i", st.is_production());
+    let rows: Vec<CandidateInvoice> = sqlx::query_as(&format!(
         "SELECT i.id, i.number, i.tenant_name, t.phone AS tenant_phone, i.property_name, i.room_number, \
-         i.period, i.due_date, i.total, \
-         COALESCE((SELECT CAST(SUM(p.amount) AS BIGINT) FROM payments p WHERE p.invoice_id = i.id AND p.voided_at IS NULL), 0) AS paid, \
+         i.period, i.due_date, {eff} AS total, \
+         {paid} AS paid, \
          (SELECT COUNT(*) FROM reminders r WHERE r.invoice_id = i.id) AS reminder_count, \
          (SELECT MAX(r.created_at) FROM reminders r WHERE r.invoice_id = i.id) AS last_reminder_at \
          FROM invoices i \
          JOIN tenants t ON t.id = i.tenant_id \
          WHERE i.organization_id = $1 AND i.status = 'issued' AND i.due_date <= $2 \
-         ORDER BY i.due_date ASC, i.id ASC",
-    )
+         ORDER BY i.due_date ASC, i.id ASC"
+    ))
     .bind(user.org_id)
     .bind(&horizon_s)
     .fetch_all(&st.db)

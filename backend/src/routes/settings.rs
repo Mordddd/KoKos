@@ -45,6 +45,8 @@ pub async fn get(State(st): State<AppState>, user: CurrentUser) -> AppResult<Jso
         "provider": st.payment.provider.name(),
         "environment": pcfg.environment.as_str(),
         "configured": pcfg.is_configured(),
+        "signature_key_configured": pcfg.signature_key_configured(),
+        "single_merchant_mode": pcfg.single_merchant_mode,
         "enable_qris": pcfg.enable_qris,
         "enable_bank_transfer": pcfg.enable_bank_transfer,
         "enable_manual_transfer": pcfg.enable_manual_transfer,
@@ -230,7 +232,9 @@ pub async fn update_user(
     }
 
     let mut tx = st.db.begin().await?;
+    let mut pw_changed = false;
     if let Some(pw) = b.password.as_deref().filter(|s| !s.is_empty()) {
+        pw_changed = true;
         let hash = auth::hash_password(pw)?;
         sqlx::query("UPDATE users SET name = $1, role = $2, active = $3, password_hash = $4 WHERE id = $5")
             .bind(b.name.trim())
@@ -249,10 +253,15 @@ pub async fn update_user(
             .execute(&mut *tx)
             .await?;
     }
-    if !b.active {
+    if !b.active || pw_changed {
         sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(id).execute(&mut *tx).await?;
     }
-    audit::log(&mut *tx, &user, "user.update", "user", id, format!("Memperbarui akun {}", b.name.trim())).await?;
+    let detail = if pw_changed {
+        format!("Memperbarui akun {} dan mereset kata sandi (semua sesi dicabut)", b.name.trim())
+    } else {
+        format!("Memperbarui akun {}", b.name.trim())
+    };
+    audit::log(&mut *tx, &user, "user.update", "user", id, detail).await?;
     tx.commit().await?;
     Ok(ok())
 }

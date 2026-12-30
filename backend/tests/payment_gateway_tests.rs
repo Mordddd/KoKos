@@ -36,6 +36,8 @@ async fn setup_app() -> (Router, db::Db, PathBuf) {
         upload_dir: tmp.clone(),
         static_dir: None,
         cookie_secure: false,
+        allow_insecure_cookies: false,
+        trust_proxy: false,
         session_days: 7,
         seed_demo: true,
         max_upload_bytes: 5 * 1024 * 1024,
@@ -44,6 +46,7 @@ async fn setup_app() -> (Router, db::Db, PathBuf) {
             environment: PaymentEnv::Sandbox,
             server_key: None,
             client_key: None,
+            signature_secret_key: None,
             merchant_id: None,
             webhook_secret: Some(WEBHOOK_SECRET.into()),
             callback_url: None,
@@ -52,6 +55,7 @@ async fn setup_app() -> (Router, db::Db, PathBuf) {
             enable_bank_transfer: true,
             enable_manual_transfer: true,
             qris_acquirer: "gopay".into(),
+            single_merchant_mode: true,
         },
     };
     let pool = db::connect(&cfg).await.unwrap();
@@ -306,17 +310,18 @@ async fn full_qris_va_webhook_idempotency_refund_and_isolation() {
     let (_, _, inv_after) = send(&app, Method::GET, &format!("/api/invoices/{budi_inv}"), Some(&owner), None).await;
     assert_eq!(inv_after["invoice"]["state"].as_str(), Some("paid"));
 
-    // 9. Owner refund on first QRIS attempt preserves original payment row
+    // 9. Owner refund on first QRIS attempt preserves original payment row AND reopens invoice balance
     let (st, _, ref_out) = send(
         &app,
         Method::POST,
         &format!("/api/owner/payments/{qris_id}/refund"),
         Some(&owner),
-        Some(json!({ "amount": 50_000, "reason": "Koreksi biaya listrik" })),
+        Some(json!({ "amount": 50_000, "reason": "Koreksi biaya listrik", "idempotency_key": "ref-budi-50k" })),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(ref_out["status"].as_str(), Some("succeeded"));
+    assert_eq!(ref_out["workflow_status"].as_str(), Some("succeeded"));
 
     let pay_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM payments WHERE payment_attempt_id = $1")
         .bind(qris_id)
@@ -324,6 +329,13 @@ async fn full_qris_va_webhook_idempotency_refund_and_isolation() {
         .await
         .unwrap();
     assert_eq!(pay_count, 1);
+
+    // Invoice balance is explicitly reopened by 50.000 via invoice_adjustments (refund_reopen)!
+    let (_, _, inv_after_ref) = send(&app, Method::GET, &format!("/api/invoices/{budi_inv}"), Some(&owner), None).await;
+    assert_eq!(
+        inv_after_ref["invoice"]["total"].as_i64().unwrap() - inv_after_ref["invoice"]["paid"].as_i64().unwrap(),
+        50_000
+    );
 
     // 10. Owner monitoring & reconciliation views return populated data
     let (st, _, mon) = send(&app, Method::GET, "/api/owner/payments", Some(&owner), None).await;

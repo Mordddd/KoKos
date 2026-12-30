@@ -41,7 +41,10 @@ fn format_attempt(a: &AttemptRow, receipt: Option<(i64, String)>) -> Value {
         "provider_fee": a.provider_fee,
         "total_amount": a.total_amount,
         "currency": a.currency,
-        "status": a.status,
+        "status": a.effective_status(),
+        "raw_status": a.status,
+        "creation_state": a.creation_state,
+        "environment": a.environment,
         "provider_reference": a.provider_reference,
         "provider_transaction_id": a.provider_transaction_id,
         "merchant_name": a.merchant_name,
@@ -177,7 +180,8 @@ pub async fn attempt_status(
         .unwrap_or(0);
     Ok(Json(json!({
         "id": attempt.id,
-        "status": attempt.status,
+        "status": attempt.effective_status(),
+        "creation_state": attempt.creation_state,
         "paid_at": attempt.paid_at,
         "expires_at": attempt.expires_at,
         "remaining_seconds": remaining_seconds,
@@ -322,40 +326,49 @@ pub async fn owner_list(
     let today = time::today_str();
     let month_start = time::Period::current().first_day().format("%Y-%m-%d").to_string();
 
-    let today_total: i64 = sqlx::query_scalar(
+    let is_prod = st.is_production();
+    let pay_env_f = crate::billing::env_filter("", is_prod);
+    let today_total: i64 = sqlx::query_scalar(&format!(
         "SELECT COALESCE(CAST(SUM(amount) AS BIGINT), 0) FROM payments \
-         WHERE organization_id = $1 AND voided_at IS NULL AND paid_at = $2",
-    )
+         WHERE organization_id = $1 AND voided_at IS NULL AND paid_at = $2{pay_env_f}"
+    ))
     .bind(user.org_id)
     .bind(&today)
     .fetch_one(&st.db)
     .await?;
 
-    let month_total: i64 = sqlx::query_scalar(
+    let month_total: i64 = sqlx::query_scalar(&format!(
         "SELECT COALESCE(CAST(SUM(amount) AS BIGINT), 0) FROM payments \
-         WHERE organization_id = $1 AND voided_at IS NULL AND paid_at >= $2",
-    )
+         WHERE organization_id = $1 AND voided_at IS NULL AND paid_at >= $2{pay_env_f}"
+    ))
     .bind(user.org_id)
     .bind(&month_start)
     .fetch_one(&st.db)
     .await?;
 
-    let (pending_count, failed_count, expired_count): (i64, i64, i64) = sqlx::query_as(
+    let (pending_count, failed_count, expired_count): (i64, i64, i64) = sqlx::query_as(&format!(
         "SELECT \
          COALESCE(CAST(SUM(CASE WHEN status IN ('created', 'pending') THEN 1 ELSE 0 END) AS BIGINT), 0), \
          COALESCE(CAST(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS BIGINT), 0), \
          COALESCE(CAST(SUM(CASE WHEN status = 'expired' THEN 1 ELSE 0 END) AS BIGINT), 0) \
-         FROM payment_attempts WHERE organization_id = $1",
-    )
+         FROM payment_attempts WHERE organization_id = $1{pay_env_f}"
+    ))
     .bind(user.org_id)
     .fetch_one(&st.db)
     .await?;
 
     let refund_total: i64 = sqlx::query_scalar(
         "SELECT COALESCE(CAST(SUM(amount) AS BIGINT), 0) FROM payment_refunds \
-         WHERE organization_id = $1 AND status = 'succeeded'",
+         WHERE organization_id = $1 AND workflow_status = 'succeeded'",
     )
     .bind(user.org_id)
+    .fetch_one(&st.db)
+    .await?;
+
+    let failed_webhooks: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM payment_webhook_events \
+         WHERE processing_status IN ('retryable', 'failed_permanent', 'failed')",
+    )
     .fetch_one(&st.db)
     .await?;
 
@@ -368,6 +381,9 @@ pub async fn owner_list(
 
     let mut w = Qb::new(" WHERE a.organization_id = ");
     w.bind_i(user.org_id);
+    if is_prod {
+        w.push(" AND a.is_test = 0");
+    }
     if let Some(s) = p.status.as_deref().filter(|s| {
         ["created", "pending", "succeeded", "failed", "expired", "cancelled", "refunded"]
             .contains(s)
@@ -429,6 +445,7 @@ pub async fn owner_list(
             "expired_count": expired_count,
             "refund_total": refund_total,
             "open_reconciliations": open_reconciliations,
+            "failed_webhooks": failed_webhooks,
         },
         "items": items,
         "total": total,
@@ -438,15 +455,20 @@ pub async fn owner_list(
 }
 
 #[derive(Serialize, sqlx::FromRow)]
-struct WebhookEventRow {
+pub struct WebhookEventRow {
     id: i64,
     provider: String,
     provider_event_id: String,
+    provider_reference: Option<String>,
     event_type: String,
     signature_verified: i64,
     processing_status: String,
+    attempt_count: i64,
+    last_error: Option<String>,
+    next_retry_at: Option<String>,
     received_at: String,
     processed_at: Option<String>,
+    dead_lettered_at: Option<String>,
     error_message: Option<String>,
 }
 
@@ -457,6 +479,9 @@ struct RefundRow {
     amount: i64,
     reason: String,
     status: String,
+    refund_method: String,
+    workflow_status: String,
+    destination_account: Option<String>,
     created_at: String,
 }
 
@@ -469,15 +494,17 @@ pub async fn owner_detail(
     let attempt = st.payment.load_attempt_authorized(&user, id).await?;
     let receipt = load_receipt_for_attempt(&st, attempt.id).await?;
     let webhooks: Vec<WebhookEventRow> = sqlx::query_as(
-        "SELECT id, provider, provider_event_id, event_type, signature_verified, processing_status, \
-         received_at, processed_at, error_message FROM payment_webhook_events \
+        "SELECT id, provider, provider_event_id, provider_reference, event_type, signature_verified, \
+         processing_status, attempt_count, last_error, next_retry_at, received_at, processed_at, \
+         dead_lettered_at, error_message FROM payment_webhook_events \
          WHERE provider_reference = $1 ORDER BY id DESC LIMIT 20",
     )
     .bind(&attempt.provider_reference)
     .fetch_all(&st.db)
     .await?;
     let refunds: Vec<RefundRow> = sqlx::query_as(
-        "SELECT id, provider_refund_ref, amount, reason, status, created_at FROM payment_refunds \
+        "SELECT id, provider_refund_ref, amount, reason, status, refund_method, workflow_status, \
+         destination_account, created_at FROM payment_refunds \
          WHERE payment_attempt_id = $1 ORDER BY id DESC",
     )
     .bind(attempt.id)
@@ -485,6 +512,7 @@ pub async fn owner_detail(
     .await?;
 
     let mut payload = format_attempt(&attempt, receipt);
+    payload["automated_refund_supported"] = json!(st.payment.provider.supports_automated_refund(&attempt.payment_method));
     payload["webhooks"] = serde_json::to_value(webhooks).unwrap_or(json!([]));
     payload["refunds"] = serde_json::to_value(refunds).unwrap_or(json!([]));
     Ok(Json(payload))
@@ -506,6 +534,8 @@ pub async fn owner_sync(
 pub struct RefundBody {
     pub amount: Option<i64>,
     pub reason: String,
+    pub idempotency_key: Option<String>,
+    pub destination_account: Option<String>,
 }
 
 pub async fn owner_refund(
@@ -514,7 +544,119 @@ pub async fn owner_refund(
     Path(id): Path<i64>,
     Json(b): Json<RefundBody>,
 ) -> AppResult<Json<Value>> {
-    let res = st.payment.refund_attempt(&user, id, b.amount, &b.reason).await?;
+    let res = st
+        .payment
+        .refund_attempt(
+            &user,
+            id,
+            b.amount,
+            &b.reason,
+            b.idempotency_key,
+            b.destination_account,
+        )
+        .await?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+pub struct CompleteRefundBody {
+    pub reference: String,
+}
+
+pub async fn complete_manual_refund(
+    State(st): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+    Json(b): Json<CompleteRefundBody>,
+) -> AppResult<Json<Value>> {
+    let res = st.payment.complete_manual_refund(&user, id, &b.reference).await?;
+    Ok(Json(res))
+}
+
+/// Owner-only monitoring endpoint for webhook deliveries, retryable events, and dead-letters.
+pub async fn owner_webhooks(
+    State(st): State<AppState>,
+    user: CurrentUser,
+    Query(p): Query<ListParams>,
+) -> AppResult<Json<Page<WebhookEventRow>>> {
+    user.owner()?;
+    let mut w = Qb::new(" WHERE 1=1");
+    if let Some(s) = p.status.as_deref().filter(|s| {
+        ["received", "processing", "processed", "retryable", "failed_permanent", "failed"]
+            .contains(s)
+    }) {
+        w.push(" AND processing_status = ").bind_s(s);
+    }
+    let total: i64 = Qb {
+        sql: format!("SELECT COUNT(*) FROM payment_webhook_events{}", w.sql),
+        args: w.args.clone(),
+    }
+    .query_scalar()
+    .fetch_one(&st.db)
+    .await?;
+
+    let mut q = Qb {
+        sql: format!(
+            "SELECT id, provider, provider_event_id, provider_reference, event_type, signature_verified, \
+             processing_status, attempt_count, last_error, next_retry_at, received_at, processed_at, \
+             dead_lettered_at, error_message FROM payment_webhook_events{} \
+             ORDER BY CASE WHEN processing_status IN ('retryable', 'failed_permanent', 'failed') THEN 0 ELSE 1 END, id DESC LIMIT ",
+            w.sql
+        ),
+        args: w.args,
+    };
+    q.bind_i(p.per_page());
+    q.push(" OFFSET ").bind_i(p.offset());
+    let items = q.query_as::<WebhookEventRow>().fetch_all(&st.db).await?;
+    Ok(Json(Page {
+        items,
+        total,
+        page: p.page(),
+        per_page: p.per_page(),
+    }))
+}
+
+pub async fn owner_retry_webhook(
+    State(st): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Value>> {
+    let out = st.payment.manual_retry_webhook(&user, id).await?;
+    Ok(Json(serde_json::to_value(out).unwrap_or(json!({ "ok": true }))))
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct ReconRunRow {
+    id: i64,
+    started_at: String,
+    finished_at: Option<String>,
+    status: String,
+    checked_count: i64,
+    mismatch_count: i64,
+    error_message: Option<String>,
+}
+
+pub async fn reconciliation_runs(
+    State(st): State<AppState>,
+    user: CurrentUser,
+) -> AppResult<Json<Vec<ReconRunRow>>> {
+    user.staff()?;
+    let rows: Vec<ReconRunRow> = sqlx::query_as(
+        "SELECT id, started_at, finished_at, status, checked_count, mismatch_count, error_message \
+         FROM reconciliation_runs WHERE organization_id = $1 ORDER BY id DESC LIMIT 15",
+    )
+    .bind(user.org_id)
+    .fetch_all(&st.db)
+    .await?;
+    Ok(Json(rows))
+}
+
+pub async fn trigger_reconciliation(
+    State(st): State<AppState>,
+    user: CurrentUser,
+) -> AppResult<Json<Value>> {
+    user.owner()?;
+    let res = st.payment.run_reconciliation_sweep(user.org_id).await?;
     Ok(Json(res))
 }
 
