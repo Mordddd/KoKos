@@ -1272,3 +1272,173 @@ async fn review_regressions_double_void_cancel_race_overpayment_credit_and_cross
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn security_headers_csrf_origin_and_orphan_webhook_isolation() {
+    let tmp = tmp_dir("sec-headers-orphan");
+    let mut cfg = make_sandbox_cfg(tmp.clone(), "sqlite::memory:".into());
+    cfg.cookie_secure = true;
+    let pool = db::connect(&cfg).await.unwrap();
+    db::migrate(&pool, &cfg).await.unwrap();
+    seed::seed_if_empty(&pool, &cfg.upload_dir).await.unwrap();
+    let app = app::router(app::AppState::new(pool.clone(), cfg));
+
+    // 1. Global HTTP security headers present on normal API responses (including HSTS when cookie_secure=true)
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/auth/me")
+        .header("host", "kos.example.com")
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let h = resp.headers();
+    assert_eq!(
+        h.get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        h.get("x-frame-options").and_then(|v| v.to_str().ok()),
+        Some("DENY")
+    );
+    assert_eq!(
+        h.get("referrer-policy").and_then(|v| v.to_str().ok()),
+        Some("strict-origin-when-cross-origin")
+    );
+    assert!(h.get("content-security-policy").is_some());
+    assert!(h.get("permissions-policy").is_some());
+    assert!(h.get("strict-transport-security").is_some());
+
+    // 2. CSRF guard rejects cross-origin Origin even when X-Requested-With is set
+    let evil_req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/auth/logout")
+        .header("host", "kos.example.com")
+        .header("origin", "https://evil.example.net")
+        .header("x-requested-with", "XMLHttpRequest")
+        .body(Body::empty())
+        .unwrap();
+    let evil_resp = app.clone().oneshot(evil_req).await.unwrap();
+    assert_eq!(evil_resp.status(), StatusCode::FORBIDDEN);
+
+    // 3. Same-origin Origin is allowed
+    let good_req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/auth/logout")
+        .header("host", "kos.example.com")
+        .header("origin", "https://kos.example.com")
+        .header("x-requested-with", "XMLHttpRequest")
+        .body(Body::empty())
+        .unwrap();
+    let good_resp = app.clone().oneshot(good_req).await.unwrap();
+    assert_eq!(good_resp.status(), StatusCode::OK);
+
+    // 4. Orphan webhook (provider_reference IS NULL) must NOT be visible, counted, or retryable by any org owner
+    let orphan_id: i64 = sqlx::query_scalar(
+        "INSERT INTO payment_webhook_events \
+         (provider, provider_event_id, provider_reference, event_type, signature_verified, processing_status, payload, received_at) \
+         VALUES ('midtrans', 'evt-orphan-null', NULL, 'settlement', 1, 'retryable', '{}', '2026-12-30T10:00:00+07:00') \
+         RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let owner = login(&app, "pemilik@koscendana.id").await;
+    let (_, _, list) = send(&app, Method::GET, "/api/owner/webhooks", Some(&owner), None).await;
+    assert_eq!(list["total"].as_i64(), Some(0));
+    let (_, _, pay_list) = send(&app, Method::GET, "/api/owner/payments", Some(&owner), None).await;
+    assert_eq!(pay_list["stats"]["failed_webhooks"].as_i64(), Some(0));
+    let (st_retry, _, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/owner/webhooks/{orphan_id}/retry"),
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(st_retry, StatusCode::NOT_FOUND);
+
+    // 5. Proof-of-password max length rejected (prevents Argon2 DoS)
+    let huge_pw = "a".repeat(200);
+    let (st_pw, _, _) = send(
+        &app,
+        Method::POST,
+        "/api/auth/password",
+        Some(&owner),
+        Some(json!({ "current": "kosan123", "new": huge_pw })),
+    )
+    .await;
+    assert_eq!(st_pw, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn client_ip_uses_rightmost_xff_and_rate_limits_webhook_and_password_change() {
+    use axum::http::Extensions;
+    use axum::http::HeaderMap;
+
+    // 1. Spoofed leftmost X-Forwarded-For must be ignored when trust_proxy=true
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-forwarded-for",
+        "1.2.3.4, 5.6.7.8, 203.0.113.42".parse().unwrap(),
+    );
+    let exts = Extensions::new();
+    assert_eq!(
+        kosan_server::routes::auth::client_ip(&headers, &exts, true),
+        "203.0.113.42"
+    );
+    assert_eq!(
+        kosan_server::routes::auth::client_ip(&headers, &exts, false),
+        "unknown"
+    );
+
+    // 2. Webhook IP rate limit trips 429 on flood
+    let tmp = tmp_dir("sec-ratelimit");
+    let cfg = make_sandbox_cfg(tmp.clone(), "sqlite::memory:".into());
+    let pool = db::connect(&cfg).await.unwrap();
+    db::migrate(&pool, &cfg).await.unwrap();
+    seed::seed_if_empty(&pool, &cfg.upload_dir).await.unwrap();
+    let mut state = app::AppState::new(pool.clone(), cfg);
+    state.webhook_ip_limiter =
+        kosan_server::rate_limit::RateLimiter::new(2, std::time::Duration::from_secs(60), 64);
+    state.password_change_limiter =
+        kosan_server::rate_limit::RateLimiter::new(2, std::time::Duration::from_secs(60), 64);
+    let app = app::router(state);
+
+    for i in 0..3 {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/webhooks/payments/sandbox_sim")
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        if i < 2 {
+            assert_ne!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        } else {
+            assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        }
+    }
+
+    // 3. change_password rate limit trips 429
+    let owner = login(&app, "pemilik@koscendana.id").await;
+    for i in 0..3 {
+        let (st, _, _) = send(
+            &app,
+            Method::POST,
+            "/api/auth/password",
+            Some(&owner),
+            Some(json!({ "current": "wrongpass", "new": "newpass123" })),
+        )
+        .await;
+        if i < 2 {
+            assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        } else {
+            assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

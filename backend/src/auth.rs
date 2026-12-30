@@ -14,6 +14,8 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 pub const COOKIE: &str = "kosan_session";
+/// Maximum password length accepted to prevent Argon2 CPU denial-of-service.
+pub const MAX_PASSWORD_LEN: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -89,7 +91,7 @@ pub fn dummy_hash() -> String {
     DUMMY
         .get_or_init(|| {
             let mut raw = [0u8; 16];
-            rand::thread_rng().fill_bytes(&mut raw);
+            OsRng.fill_bytes(&mut raw);
             hash_password(&hex::encode(raw)).unwrap_or_default()
         })
         .clone()
@@ -101,7 +103,7 @@ pub fn hash_token(token: &str) -> String {
 
 pub async fn create_session(db: &Db, user_id: i64, days: i64) -> AppResult<String> {
     let mut raw = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut raw);
+    OsRng.fill_bytes(&mut raw);
     let token = hex::encode(raw);
     let expires = (time::now() + chrono::Duration::days(days))
         .to_rfc3339_opts(chrono::SecondsFormat::Secs, false);

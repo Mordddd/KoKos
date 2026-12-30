@@ -30,16 +30,19 @@ struct UserRow {
     active: i64,
 }
 
-fn client_ip(headers: &HeaderMap, exts: &Extensions, trust_proxy: bool) -> String {
+/// Extracts client IP safely. When `trust_proxy` is true, takes the **rightmost**
+/// valid IP address from `X-Forwarded-For` (the hop appended by the trusted
+/// reverse proxy), preventing clients from spoofing the leftmost entry.
+pub fn client_ip(headers: &HeaderMap, exts: &Extensions, trust_proxy: bool) -> String {
     if trust_proxy {
         if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-            if let Some(first) = xff
+            if let Some(ip) = xff
                 .split(',')
-                .next()
+                .rev()
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
+                .find(|s| s.parse::<std::net::IpAddr>().is_ok())
             {
-                return first.to_string();
+                return ip.to_string();
             }
         }
     }
@@ -57,7 +60,13 @@ pub async fn login(
     let email = b.email.trim().to_lowercase();
     let mut c = Check::new();
     c.require("email", &email, "Email wajib diisi");
+    c.when(email.len() > 254, "email", "Email terlalu panjang");
     c.require("password", &b.password, "Kata sandi wajib diisi");
+    c.when(
+        b.password.len() > auth::MAX_PASSWORD_LEN,
+        "password",
+        "Kata sandi terlalu panjang",
+    );
     c.finish()?;
 
     let ip = client_ip(&headers, &exts, st.cfg.trust_proxy);
@@ -173,11 +182,27 @@ pub async fn change_password(
     headers: HeaderMap,
     Json(b): Json<PasswordBody>,
 ) -> AppResult<impl IntoResponse> {
+    if !st
+        .password_change_limiter
+        .check_and_hit(&format!("pw-user-{}", user.id))
+    {
+        return Err(AppError::TooManyRequests);
+    }
     let mut c = Check::new();
+    c.when(
+        b.current.len() > auth::MAX_PASSWORD_LEN,
+        "current",
+        "Kata sandi saat ini tidak valid",
+    );
     c.when(
         b.new.chars().count() < 8,
         "new",
         "Kata sandi baru minimal 8 karakter",
+    );
+    c.when(
+        b.new.len() > auth::MAX_PASSWORD_LEN,
+        "new",
+        "Kata sandi baru maksimal 128 karakter",
     );
     c.finish()?;
     let hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")

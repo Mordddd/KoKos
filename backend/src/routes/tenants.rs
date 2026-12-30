@@ -642,6 +642,11 @@ pub async fn create_account(
         "password",
         "Kata sandi minimal 8 karakter",
     );
+    c.when(
+        b.password.len() > auth::MAX_PASSWORD_LEN,
+        "password",
+        "Kata sandi maksimal 128 karakter",
+    );
     c.finish()?;
     let mut tx = st.db.begin().await?;
     let (name, archived) = tenant_name(&mut tx, &user, id).await?;

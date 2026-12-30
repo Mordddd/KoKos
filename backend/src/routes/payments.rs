@@ -838,26 +838,43 @@ pub async fn reject_proof(
             "Tuliskan alasan penolakan bukti",
         ));
     }
-    let mut tx = st.db.begin().await?;
-    let row: Option<(i64, i64, String, String)> = sqlx::query_as(
+    if b.review_note.chars().count() > 500 {
+        return Err(AppError::field(
+            "review_note",
+            "Alasan penolakan maksimal 500 karakter",
+        ));
+    }
+    let mut tx = db::begin_write_tx(&st.db, st.cfg.is_sqlite()).await?;
+    let proof_sql = if st.cfg.is_sqlite() {
         "SELECT pr.invoice_id, i.tenant_id, i.number, pr.status \
          FROM payment_proofs pr JOIN invoices i ON i.id = pr.invoice_id \
-         WHERE pr.id = $1 AND i.organization_id = $2",
-    )
-    .bind(id)
-    .bind(user.org_id)
-    .fetch_optional(&mut *tx)
-    .await?;
+         WHERE pr.id = $1 AND i.organization_id = $2"
+    } else {
+        "SELECT pr.invoice_id, i.tenant_id, i.number, pr.status \
+         FROM payment_proofs pr JOIN invoices i ON i.id = pr.invoice_id \
+         WHERE pr.id = $1 AND i.organization_id = $2 FOR UPDATE OF pr"
+    };
+    let row: Option<(i64, i64, String, String)> = sqlx::query_as(proof_sql)
+        .bind(id)
+        .bind(user.org_id)
+        .fetch_optional(&mut *tx)
+        .await?;
     let (invoice_id, tenant_id, inv_number, status) = row.ok_or(AppError::NotFound)?;
     if status != "pending" {
         return Err(AppError::conflict("Bukti ini sudah diproses sebelumnya"));
     }
 
-    sqlx::query("UPDATE payment_proofs SET status = 'rejected', review_note = $1 WHERE id = $2")
-        .bind(b.review_note.trim())
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+    let updated = sqlx::query(
+        "UPDATE payment_proofs SET status = 'rejected', review_note = $1 WHERE id = $2 AND status = 'pending'",
+    )
+    .bind(b.review_note.trim())
+    .bind(id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if updated == 0 {
+        return Err(AppError::conflict("Bukti ini sudah diproses sebelumnya"));
+    }
     audit::log(
         &mut *tx,
         &user,

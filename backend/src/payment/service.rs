@@ -623,16 +623,24 @@ impl PaymentService {
                 return self.load_attempt(attempt_id).await;
             }
             Err(e) => {
+                let raw_err = e.to_string();
+                tracing::warn!(attempt_id, error = %raw_err, "payment provider failed to create transaction");
                 sqlx::query(
                     "UPDATE payment_attempts SET status = 'failed', creation_state = 'provider_failed', \
                      failure_reason = $1, updated_at = $2 WHERE id = $3",
                 )
-                .bind(e.to_string())
+                .bind(&raw_err)
                 .bind(&now2)
                 .bind(attempt_id)
                 .execute(&self.db)
                 .await?;
-                return Err(AppError::bad(e.to_string()));
+                let client_msg = match e {
+                    PaymentError::InvalidRequest(_)
+                    | PaymentError::InvalidAmount(_)
+                    | PaymentError::UnsupportedMethod(_) => raw_err,
+                    _ => "Gagal membuat transaksi di penyedia pembayaran. Silakan coba lagi beberapa saat lagi.".into(),
+                };
+                return Err(AppError::bad(client_msg));
             }
         }
 
@@ -1175,18 +1183,17 @@ impl PaymentService {
         let Some(pref_opt) = pref else {
             return Err(AppError::NotFound);
         };
-        if let Some(ref pref) = pref_opt {
-            let owned: Option<i64> = sqlx::query_scalar(
-                "SELECT organization_id FROM payment_attempts WHERE provider_reference = $1",
-            )
-            .bind(pref)
-            .fetch_optional(&self.db)
-            .await?;
-            if let Some(org_id) = owned {
-                if org_id != owner.org_id {
-                    return Err(AppError::NotFound);
-                }
-            }
+        let Some(ref pref) = pref_opt else {
+            return Err(AppError::NotFound);
+        };
+        let owned: Option<i64> = sqlx::query_scalar(
+            "SELECT organization_id FROM payment_attempts WHERE provider_reference = $1",
+        )
+        .bind(pref)
+        .fetch_optional(&self.db)
+        .await?;
+        if owned != Some(owner.org_id) {
+            return Err(AppError::NotFound);
         }
         let n = sqlx::query(
             "UPDATE payment_webhook_events \
@@ -1938,6 +1945,8 @@ impl PaymentService {
                 }))
             }
             Err(e) => {
+                let raw_err = e.to_string();
+                tracing::warn!(refund_id = rid, error = %raw_err, "refund provider call failed");
                 sqlx::query(
                     "UPDATE payment_refunds SET status = 'failed', workflow_status = 'failed', updated_at = $1 WHERE id = $2",
                 )
@@ -1945,7 +1954,13 @@ impl PaymentService {
                 .bind(rid)
                 .execute(&self.db)
                 .await?;
-                Err(AppError::bad(e.to_string()))
+                let client_msg = match e {
+                    PaymentError::InvalidRequest(_)
+                    | PaymentError::InvalidAmount(_)
+                    | PaymentError::UnsupportedRefund(_) => raw_err,
+                    _ => "Gagal memproses refund di penyedia pembayaran. Silakan periksa log atau coba lagi nanti.".into(),
+                };
+                Err(AppError::bad(client_msg))
             }
         }
     }

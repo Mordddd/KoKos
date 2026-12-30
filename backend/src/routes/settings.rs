@@ -80,6 +80,23 @@ pub async fn update(
     let mut c = Check::new();
     c.require("name", &b.name, "Nama usaha kos wajib diisi");
     c.when(
+        b.name.chars().count() > 120,
+        "name",
+        "Nama usaha kos maksimal 120 karakter",
+    );
+    c.when(
+        b.phone.as_deref().is_some_and(|s| s.chars().count() > 40),
+        "phone",
+        "Nomor telepon maksimal 40 karakter",
+    );
+    c.when(
+        b.address
+            .as_deref()
+            .is_some_and(|s| s.chars().count() > 500),
+        "address",
+        "Alamat maksimal 500 karakter",
+    );
+    c.when(
         prefix.is_empty()
             || prefix.len() > 8
             || !prefix.chars().all(|ch| ch.is_ascii_alphanumeric()),
@@ -90,6 +107,34 @@ pub async fn update(
         "reminder_template",
         &b.reminder_template,
         "Templat pengingat tidak boleh kosong",
+    );
+    c.when(
+        b.reminder_template.chars().count() > 2000,
+        "reminder_template",
+        "Templat pengingat maksimal 2000 karakter",
+    );
+    c.when(
+        b.payment_info
+            .as_deref()
+            .is_some_and(|s| s.chars().count() > 1000),
+        "payment_info",
+        "Info pembayaran maksimal 1000 karakter",
+    );
+    c.when(
+        b.manual_bank_name
+            .as_deref()
+            .is_some_and(|s| s.chars().count() > 100)
+            || b.manual_account_holder
+                .as_deref()
+                .is_some_and(|s| s.chars().count() > 120)
+            || b.manual_account_number
+                .as_deref()
+                .is_some_and(|s| s.chars().count() > 60)
+            || b.manual_instructions
+                .as_deref()
+                .is_some_and(|s| s.chars().count() > 500),
+        "manual_instructions",
+        "Informasi transfer manual terlalu panjang",
     );
     c.when(
         !(1..=30).contains(&b.upcoming_days),
@@ -190,6 +235,11 @@ pub async fn create_user(
         "password",
         "Kata sandi minimal 8 karakter",
     );
+    c.when(
+        b.password.len() > auth::MAX_PASSWORD_LEN,
+        "password",
+        "Kata sandi maksimal 128 karakter",
+    );
     c.finish()?;
 
     let hash = auth::hash_password(&b.password)?;
@@ -254,6 +304,11 @@ pub async fn update_user(
             "password",
             "Kata sandi minimal 8 karakter",
         );
+        c.when(
+            pw.len() > auth::MAX_PASSWORD_LEN,
+            "password",
+            "Kata sandi maksimal 128 karakter",
+        );
     }
     c.finish()?;
 
@@ -263,31 +318,39 @@ pub async fn update_user(
         ));
     }
 
-    let target: Option<(String, i64)> = sqlx::query_as(
-        "SELECT role, active FROM users WHERE id = $1 AND organization_id = $2 AND role IN ('owner', 'staff')",
-    )
-    .bind(id)
-    .bind(user.org_id)
-    .fetch_optional(&st.db)
-    .await?;
+    // Perform owner-count check and update inside a serialized write transaction
+    // so two concurrent owners cannot deactivate/demote each other leaving 0 owners.
+    let mut tx = crate::db::begin_write_tx(&st.db, st.cfg.is_sqlite()).await?;
+    let target_sql = if st.cfg.is_sqlite() {
+        "SELECT role, active FROM users WHERE id = $1 AND organization_id = $2 AND role IN ('owner', 'staff')"
+    } else {
+        "SELECT role, active FROM users WHERE id = $1 AND organization_id = $2 AND role IN ('owner', 'staff') FOR UPDATE"
+    };
+    let target: Option<(String, i64)> = sqlx::query_as(target_sql)
+        .bind(id)
+        .bind(user.org_id)
+        .fetch_optional(&mut *tx)
+        .await?;
     let (old_role, old_active) = target.ok_or(AppError::NotFound)?;
 
     // Keep at least one active owner
     if old_role == "owner" && old_active == 1 && (b.role != "owner" || !b.active) {
-        let owners: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM users WHERE organization_id = $1 AND role = 'owner' AND active = 1",
-        )
-        .bind(user.org_id)
-        .fetch_one(&st.db)
-        .await?;
-        if owners <= 1 {
+        let owners_sql = if st.cfg.is_sqlite() {
+            "SELECT id FROM users WHERE organization_id = $1 AND role = 'owner' AND active = 1"
+        } else {
+            "SELECT id FROM users WHERE organization_id = $1 AND role = 'owner' AND active = 1 FOR UPDATE"
+        };
+        let owner_ids: Vec<i64> = sqlx::query_scalar(owners_sql)
+            .bind(user.org_id)
+            .fetch_all(&mut *tx)
+            .await?;
+        if owner_ids.len() <= 1 {
             return Err(AppError::conflict(
                 "Minimal harus ada satu akun pemilik aktif",
             ));
         }
     }
 
-    let mut tx = st.db.begin().await?;
     let mut pw_changed = false;
     if let Some(pw) = b.password.as_deref().filter(|s| !s.is_empty()) {
         pw_changed = true;

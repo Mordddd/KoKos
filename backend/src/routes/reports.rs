@@ -512,6 +512,12 @@ pub async fn export(
     Query(p): Query<ReportParams>,
 ) -> AppResult<Response> {
     user.staff()?;
+    if !st
+        .export_limiter
+        .check_and_hit(&format!("export-user-{}", user.id))
+    {
+        return Err(AppError::TooManyRequests);
+    }
     let (from, to) = resolve_range(&p);
     let mut out = String::from("\u{FEFF}"); // UTF-8 BOM for Excel Indonesia
 

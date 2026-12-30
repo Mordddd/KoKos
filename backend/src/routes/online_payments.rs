@@ -15,7 +15,7 @@ use crate::{
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
-    http::{HeaderMap, HeaderValue},
+    http::{Extensions, HeaderMap, HeaderValue},
     Json,
 };
 use serde::{Deserialize, Serialize};
@@ -133,6 +133,12 @@ pub async fn create_attempt(
     Path(invoice_id): Path<i64>,
     Json(b): Json<CreateAttemptBody>,
 ) -> AppResult<Json<Value>> {
+    if !st
+        .payment_attempt_limiter
+        .check_and_hit(&format!("pay-u{}-i{}", user.id, invoice_id))
+    {
+        return Err(AppError::TooManyRequests);
+    }
     let method = PaymentMethodKind::parse(&b.payment_method)
         .ok_or_else(|| AppError::field("payment_method", "Pilih metode QRIS atau Transfer Bank"))?;
 
@@ -245,9 +251,15 @@ pub async fn invoice_attempts(
 pub async fn webhook(
     State(st): State<AppState>,
     Path(provider): Path<String>,
+    exts: Extensions,
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<Json<Value>> {
+    let ip = super::auth::client_ip(&headers, &exts, st.cfg.trust_proxy);
+    if !st.webhook_ip_limiter.check_and_hit(&ip) {
+        tracing::warn!(ip = %ip, provider = %provider, "webhook rate limit triggered");
+        return Err(AppError::TooManyRequests);
+    }
     let out = st
         .payment
         .handle_webhook(&provider, &body, &headers)
@@ -401,9 +413,9 @@ pub async fn owner_list(
     let failed_webhooks: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM payment_webhook_events w \
          WHERE w.processing_status IN ('retryable', 'failed_permanent', 'failed') \
-           AND (w.provider_reference IS NULL OR EXISTS ( \
+           AND EXISTS ( \
                SELECT 1 FROM payment_attempts a WHERE a.provider_reference = w.provider_reference AND a.organization_id = $1 \
-           ))",
+           )",
     )
     .bind(user.org_id)
     .fetch_one(&st.db)
@@ -609,6 +621,24 @@ pub async fn owner_refund(
     Path(id): Path<i64>,
     Json(b): Json<RefundBody>,
 ) -> AppResult<Json<Value>> {
+    if b.reason.chars().count() > 500 {
+        return Err(AppError::field(
+            "reason",
+            "Alasan refund maksimal 500 karakter",
+        ));
+    }
+    if b.destination_account
+        .as_deref()
+        .is_some_and(|s| s.chars().count() > 200)
+    {
+        return Err(AppError::field(
+            "destination_account",
+            "Rekening tujuan maksimal 200 karakter",
+        ));
+    }
+    if b.idempotency_key.as_deref().is_some_and(|s| s.len() > 128) {
+        return Err(AppError::bad("Idempotency key terlalu panjang"));
+    }
     let res = st
         .payment
         .refund_attempt(
@@ -634,6 +664,12 @@ pub async fn complete_manual_refund(
     Path(id): Path<i64>,
     Json(b): Json<CompleteRefundBody>,
 ) -> AppResult<Json<Value>> {
+    if b.reference.chars().count() > 120 {
+        return Err(AppError::field(
+            "reference",
+            "Nomor referensi maksimal 120 karakter",
+        ));
+    }
     let res = st
         .payment
         .complete_manual_refund(&user, id, &b.reference)
@@ -641,7 +677,8 @@ pub async fn complete_manual_refund(
     Ok(Json(res))
 }
 
-/// Owner-only monitoring endpoint for webhook deliveries, retryable events, and dead-letters.
+/// Owner-only monitoring endpoint for webhook deliveries, retryable events, and dead-letters
+/// strictly scoped to transactions owned by the owner's organization.
 pub async fn owner_webhooks(
     State(st): State<AppState>,
     user: CurrentUser,
@@ -649,12 +686,12 @@ pub async fn owner_webhooks(
 ) -> AppResult<Json<Page<WebhookEventRow>>> {
     user.owner()?;
     let mut w = Qb::new(
-        " WHERE (provider_reference IS NULL OR EXISTS ( \
+        " WHERE EXISTS ( \
          SELECT 1 FROM payment_attempts a WHERE a.provider_reference = payment_webhook_events.provider_reference \
            AND a.organization_id = ",
     );
     w.bind_i(user.org_id);
-    w.push("))");
+    w.push(")");
     if let Some(s) = p.status.as_deref().filter(|s| {
         [
             "received",

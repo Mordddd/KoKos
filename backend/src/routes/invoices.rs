@@ -752,11 +752,26 @@ pub async fn update_draft(
         "Pilih tanggal jatuh tempo",
     );
     c.when(b.discount < 0, "discount", "Diskon tidak boleh negatif");
+    c.when(
+        b.notes.as_deref().is_some_and(|s| s.chars().count() > 2000),
+        "notes",
+        "Catatan maksimal 2000 karakter",
+    );
+    c.when(
+        b.extras.len() > 50,
+        "extras",
+        "Maksimal 50 baris biaya tambahan",
+    );
     for (i, e) in b.extras.iter().enumerate() {
         c.when(
             e.description.trim().is_empty(),
             &format!("extras.{i}.description"),
             "Isi keterangan biaya",
+        );
+        c.when(
+            e.description.chars().count() > 200,
+            &format!("extras.{i}.description"),
+            "Keterangan biaya maksimal 200 karakter",
         );
         c.when(
             e.amount <= 0,
@@ -766,7 +781,19 @@ pub async fn update_draft(
     }
     c.finish()?;
 
-    let mut tx = st.db.begin().await?;
+    let mut tx = crate::db::begin_write_tx(&st.db, st.cfg.is_sqlite()).await?;
+    if !crate::db::lock_invoice(&mut tx, st.cfg.is_sqlite(), id).await? {
+        return Err(AppError::NotFound);
+    }
+    let locked_status: String = sqlx::query_scalar("SELECT status FROM invoices WHERE id = $1")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if locked_status != "draft" {
+        return Err(AppError::conflict(
+            "Hanya draf yang bisa diubah. Batalkan lalu buat ulang jika perlu",
+        ));
+    }
     let items: Vec<ItemRow> = sqlx::query_as(
         "SELECT id, kind, description, quantity, unit_price, amount, meter_previous, meter_current FROM invoice_items WHERE invoice_id = $1 ORDER BY sort_order, id",
     )
@@ -832,7 +859,7 @@ pub async fn update_draft(
         .execute(&mut *tx)
         .await?;
     insert_items(&mut tx, id, &lines).await?;
-    sqlx::query("UPDATE invoices SET due_date = $1, notes = $2, discount = $3, subtotal = $4, total = $5, updated_at = $6 WHERE id = $7")
+    let updated = sqlx::query("UPDATE invoices SET due_date = $1, notes = $2, discount = $3, subtotal = $4, total = $5, updated_at = $6 WHERE id = $7 AND status = 'draft'")
         .bind(b.due_date.trim())
         .bind(opt(&b.notes))
         .bind(b.discount)
@@ -841,7 +868,13 @@ pub async fn update_draft(
         .bind(time::now_str())
         .bind(id)
         .execute(&mut *tx)
-        .await?;
+        .await?
+        .rows_affected();
+    if updated == 0 {
+        return Err(AppError::conflict(
+            "Hanya draf yang bisa diubah. Batalkan lalu buat ulang jika perlu",
+        ));
+    }
     audit::log(
         &mut *tx,
         &user,
@@ -926,6 +959,12 @@ pub async fn cancel(
     }
     if b.reason.trim().is_empty() {
         return Err(AppError::field("reason", "Tuliskan alasan pembatalan"));
+    }
+    if b.reason.chars().count() > 500 {
+        return Err(AppError::field(
+            "reason",
+            "Alasan pembatalan maksimal 500 karakter",
+        ));
     }
     if inv.status == "cancelled" || inv.status == "carried" {
         return Err(AppError::conflict("Tagihan ini tidak bisa dibatalkan"));

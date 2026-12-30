@@ -74,6 +74,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     rec_state.login_email_limiter.cleanup();
                     rec_state.login_ip_limiter.cleanup();
                     rec_state.upload_limiter.cleanup();
+                    rec_state.webhook_ip_limiter.cleanup();
+                    rec_state.payment_attempt_limiter.cleanup();
+                    rec_state.password_change_limiter.cleanup();
+                    rec_state.export_limiter.cleanup();
                     if let Ok(org_ids) = sqlx::query_scalar::<_, i64>("SELECT id FROM organizations").fetch_all(&rec_state.db).await {
                         for oid in org_ids {
                             if let Err(e) = rec_state.payment.run_reconciliation_sweep(oid).await {
